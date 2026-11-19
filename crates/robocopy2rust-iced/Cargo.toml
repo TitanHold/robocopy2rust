@@ -1,14 +1,14 @@
 [package]
-name = "robocopy2rust-gui"
+name = "robocopy2rust-iced"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Native pure-Rust Classic Win32/MMC desktop management console for Microsoft Robocopy"
+description = "Cross-platform pure-Rust Iced 0.14 desktop management console for Microsoft Robocopy (Linux, macOS, and Windows)"
 
 [[bin]]
-name = "robocopy2rust-gui"
+name = "robocopy2rust-iced"
 path = "src/main.rs"
 
 [dependencies]
@@ -18,10 +18,6 @@ robocopy2rust-report.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 tracing.workspace = true
-eframe.workspace = true
-egui_extras.workspace = true
+iced.workspace = true
 rfd.workspace = true
 arboard.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
