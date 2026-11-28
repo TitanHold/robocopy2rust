@@ -3,12 +3,17 @@
 All notable changes to `robocopy2rust` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4 >` Git tags; Cargo SemVer `YYYY.M.D+<h4 >`).
+
+## [Unreleased]
+
+### Added & Changed
+- **Automated Security Scanning & Policy G10 Releases**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), standardized workspace MSRV to Rust `1.89`, and aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4 >`) tags with protected `release-approval` environments.
 
 ## [0.1.0] - 2026-11-19
 
 ### Added
-- **Modular 7-Crate Pure-Rust Workspace (MSRV `1.88`)**: `robocopy2rust-core`, `robocopy2rust-runner`, `robocopy2rust-report`, `robocopy2rust-mcp`, `robocopy2rust-cli`, `robocopy2rust-win32`, and `robocopy2rust-iced`.
+- **Modular 7-Crate Pure-Rust Workspace (MSRV `1.89`)**: `robocopy2rust-core`, `robocopy2rust-runner`, `robocopy2rust-report`, `robocopy2rust-mcp`, `robocopy2rust-cli`, `robocopy2rust-win32`, and `robocopy2rust-iced`.
 - **Complete Microsoft Robocopy Switch Model & Validation (`robocopy2rust-core`)**: Covers all Windows 10/11 copy, selection, I/O throttling, retry, low-free-space (`/LFSM`), logging, and job-file switches, bidirectional command-line parser, `.rcj` UTF-8/UTF-16LE importer & exporter, `.bat`/`.ps1`/`schtasks` export, `0–16` bitmask exit-code decoder, 8 built-in job presets, and persistent saved profile & run history storage.
 - **Live Streaming Process Runner & Output Parser (`robocopy2rust-runner`)**: Executes `robocopy.exe` with `CREATE_NO_WINDOW` on Windows, streams `\r` progress percentages and file classification lines in real time, parses `Dirs`/`Files`/`Bytes`/`Speed` summaries, supports clean process cancellation, and computes SHA-256 log digests.
 - **Air-Gapped Audit Reports (`robocopy2rust-report`)**: Generates standalone offline HTML (with interactive filtering and light/dark toggle), JSON, and Markdown audit reports from live runs or legacy Robocopy log files.
