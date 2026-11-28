@@ -183,16 +183,24 @@ fn slugify(name: &str) -> String {
 }
 
 fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    use std::io::Write;
+
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            std::fs::create_dir_all(p)?;
+            p
+        }
+        _ => Path::new("."),
+    };
     let json = serde_json::to_string_pretty(value)?;
-    let tmp_path = path.with_extension("json.tmp");
-    std::fs::write(&tmp_path, json)?;
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    std::fs::rename(&tmp_path, path)?;
+    let prefix = path.file_name().and_then(|n| n.to_str()).unwrap_or("robocopy2rust");
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(".{prefix}."))
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    tmp.write_all(json.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -241,5 +249,24 @@ mod tests {
         std::fs::write(store.profiles_path(), b"{corrupt json").unwrap();
         assert!(store.upsert_profile("another", "", RobocopyJob::default()).is_err());
         assert_eq!(std::fs::read_to_string(store.profiles_path()).unwrap(), "{corrupt json");
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_files_and_handles_concurrent_updates() {
+        let tmp = TempDir::new().unwrap();
+        let store = ProfileStore::with_dir(tmp.path());
+
+        for i in 0..8 {
+            store
+                .upsert_profile(&format!("Job {i}"), "desc", RobocopyJob::default())
+                .unwrap();
+        }
+        let entries: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["profiles.json"]);
+        assert_eq!(store.load_profiles().unwrap().len(), 8);
     }
 }

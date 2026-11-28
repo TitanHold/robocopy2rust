@@ -3,8 +3,8 @@
 pub use guap_mcp::PolicyMode;
 use robocopy2rust_core::{
     ProfileStore, RobocopyJob, ScheduleCadence, ScheduleSpec, ValidationSeverity, build_args, build_batch_script,
-    build_powershell_script, build_schtasks_command, builtin_presets, decode_exit_code, find_preset,
-    format_command_line, parse_command_line, parse_rcj, serialize_rcj, validate_job,
+    build_powershell_script, builtin_presets, decode_exit_code, find_preset, format_command_line, parse_command_line,
+    parse_rcj, serialize_rcj, try_build_schtasks_command, validate_job,
 };
 use robocopy2rust_report::{ReportFormat, parse_log_file_to_run_result, write_report};
 use robocopy2rust_runner::{CancelToken, detect_environment, run_job_blocking};
@@ -153,7 +153,7 @@ pub fn get_tools_manifest() -> Value {
     ])
 }
 
-fn resolve_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
+fn resolve_raw_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
     let mut job = if args.get("job").is_some_and(Value::is_object) {
         serde_json::from_value::<RobocopyJob>(args["job"].clone()).map_err(|e| format!("Invalid job JSON: {e}"))?
     } else if let Some(cmd) = args["command"].as_str() {
@@ -187,12 +187,21 @@ fn resolve_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
             job.file_specs = specs;
         }
     }
-    if let Some(dry) = args["dry_run"].as_bool()
-        && dry
-    {
-        job = job.with_list_only();
-    }
     Ok(job)
+}
+
+fn validate_no_errors(job: &RobocopyJob, context: &str) -> Result<(), String> {
+    let errors: Vec<_> = validate_job(job)
+        .into_iter()
+        .filter(|f| f.severity == ValidationSeverity::Error)
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!(
+            "Job validation errors prevented {context}: {}",
+            serde_json::to_string(&errors).unwrap_or_default()
+        ));
+    }
+    Ok(())
 }
 
 pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
@@ -206,7 +215,10 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             serde_json::to_value(presets).map_err(|e| e.to_string())
         }
         "robocopy2rust_build_command" => {
-            let job = resolve_job_from_args(args)?;
+            let mut job = resolve_raw_job_from_args(args)?;
+            if args["dry_run"].as_bool() == Some(true) {
+                job = job.with_list_only();
+            }
             let findings = validate_job(&job);
             let cmd = format_command_line(&job);
             let argv = build_args(&job);
@@ -226,27 +238,30 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             } else {
                 None
             };
-            let schtasks = args["task_name"].as_str().map(|tn| {
-                let cadence = match args["cadence"]
-                    .as_str()
-                    .unwrap_or("daily")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "weekly" => ScheduleCadence::Weekly,
-                    "hourly" => ScheduleCadence::Hourly,
-                    "onstart" => ScheduleCadence::OnStart,
-                    "onlogon" => ScheduleCadence::OnLogon,
-                    _ => ScheduleCadence::Daily,
-                };
-                let spec = ScheduleSpec {
-                    cadence,
-                    start_time: args["start_time"].as_str().unwrap_or("02:00").to_string(),
-                    days: None,
-                    run_highest: true,
-                };
-                build_schtasks_command(tn, &cmd, &spec)
-            });
+            let schtasks = match args["task_name"].as_str() {
+                Some(tn) => {
+                    let cadence = match args["cadence"]
+                        .as_str()
+                        .unwrap_or("daily")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "weekly" => ScheduleCadence::Weekly,
+                        "hourly" => ScheduleCadence::Hourly,
+                        "onstart" => ScheduleCadence::OnStart,
+                        "onlogon" => ScheduleCadence::OnLogon,
+                        _ => ScheduleCadence::Daily,
+                    };
+                    let spec = ScheduleSpec {
+                        cadence,
+                        start_time: args["start_time"].as_str().unwrap_or("02:00").to_string(),
+                        days: args["days"].as_str().map(str::to_string),
+                        run_highest: true,
+                    };
+                    Some(try_build_schtasks_command(tn, &cmd, &spec)?)
+                }
+                None => None,
+            };
 
             Ok(json!({
                 "command_line": cmd,
@@ -333,32 +348,24 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             }
         }
         "robocopy2rust_dry_run" => {
-            let job = resolve_job_from_args(args)?.with_list_only();
-            let errors: Vec<_> = validate_job(&job)
-                .into_iter()
-                .filter(|f| f.severity == ValidationSeverity::Error)
-                .collect();
-            if !errors.is_empty() {
-                return Err(format!(
-                    "Job validation errors prevented dry-run: {}",
-                    serde_json::to_string(&errors).unwrap_or_default()
-                ));
-            }
+            let raw_job = resolve_raw_job_from_args(args)?;
+            validate_no_errors(&raw_job, "dry-run")?;
+            let job = raw_job.with_list_only();
+            validate_no_errors(&job, "dry-run")?;
             let res = run_job_blocking(&job, None, &CancelToken::new()).map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
         "robocopy2rust_run" => {
-            let job = resolve_job_from_args(args)?;
-            let errors: Vec<_> = validate_job(&job)
-                .into_iter()
-                .filter(|f| f.severity == ValidationSeverity::Error)
-                .collect();
-            if !errors.is_empty() {
-                return Err(format!(
-                    "Job validation errors prevented execution: {}",
-                    serde_json::to_string(&errors).unwrap_or_default()
-                ));
-            }
+            let raw_job = resolve_raw_job_from_args(args)?;
+            validate_no_errors(&raw_job, "execution")?;
+            let dry_run = args["dry_run"].as_bool().unwrap_or(false);
+            let job = if dry_run {
+                let safe = raw_job.with_list_only();
+                validate_no_errors(&safe, "execution")?;
+                safe
+            } else {
+                raw_job
+            };
             let confirm_destructive = args["confirm_destructive"].as_bool().unwrap_or(false);
             if job.has_destructive_flags() && !confirm_destructive {
                 let flags = job.destructive_switch_names().join(", ");
@@ -377,7 +384,10 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             let result = if let Some(log_path) = args["log_path"].as_str() {
                 parse_log_file_to_run_result(Path::new(log_path)).map_err(|e| e.to_string())?
             } else {
-                let job = resolve_job_from_args(args)?.with_list_only();
+                let raw_job = resolve_raw_job_from_args(args)?;
+                validate_no_errors(&raw_job, "report dry-run")?;
+                let job = raw_job.with_list_only();
+                validate_no_errors(&job, "report dry-run")?;
                 run_job_blocking(&job, None, &CancelToken::new()).map_err(|e| e.to_string())?
             };
 
@@ -903,6 +913,95 @@ mod tests {
         assert_eq!(nested_err["result"]["isError"], true);
         let err_txt = nested_err["result"]["content"][0]["text"].as_str().unwrap();
         assert!(err_txt.contains("DESTRUCTIVE_SRC_IN_DST"), "got: {err_txt}");
+    }
+
+    #[test]
+    fn mcp_dry_run_blocks_positional_switch_injection_and_dash_switches_under_readonly() {
+        let cases = [
+            (
+                101,
+                json!({ "source": "/LOG:C:\\target", "destination": "D:\\Dst" }),
+                "SWITCH_IN_PATH",
+            ),
+            (
+                102,
+                json!({ "source": "C:\\Src", "destination": "/REG" }),
+                "SWITCH_IN_PATH",
+            ),
+            (
+                103,
+                json!({ "source": "/JOB:evil", "destination": "D:\\Dst" }),
+                "SWITCH_IN_PATH",
+            ),
+            (
+                104,
+                json!({ "source": "/MON:1", "destination": "D:\\Dst" }),
+                "SWITCH_IN_PATH",
+            ),
+            (
+                105,
+                json!({ "command": "robocopy -LOG:C:\\evil C:\\Src D:\\Dst" }),
+                "MISSING_SOURCE",
+            ),
+            (
+                106,
+                json!({
+                    "source": "/MIR",
+                    "destination": "C:\\Root\\Sub",
+                    "file_specs": ["C:\\Root"]
+                }),
+                "SWITCH_IN_PATH",
+            ),
+            (
+                107,
+                json!({ "source": "-REG", "destination": "D:\\Dst" }),
+                "SWITCH_IN_PATH",
+            ),
+        ];
+
+        for (id, arguments, expected_code) in cases {
+            let resp = handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_dry_run",
+                    "arguments": arguments
+                }
+            }))
+            .unwrap();
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "case {id} must fail validation before spawning robocopy"
+            );
+            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                txt.contains("Job validation errors prevented dry-run") && txt.contains(expected_code),
+                "case {id} expected validation refusal containing {expected_code}, got: {txt}"
+            );
+        }
+
+        // Also ensure DryRunOnly mode rejects switch injection in robocopy2rust_run dry_run=true
+        let dry_run_injected = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 108,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "source": "/LOG:C:\\target",
+                        "destination": "D:\\Dst",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_run_injected["result"]["isError"], true);
+        let txt = dry_run_injected["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(txt.contains("SWITCH_IN_PATH"), "got: {txt}");
     }
 
     #[cfg(windows)]

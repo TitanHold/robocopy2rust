@@ -17,9 +17,7 @@ rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/adpaolucci/robocopy2rust"
 homepage = "https://guap.ca/robocopy2rust/"
-documentation = "https://guap.ca/robocopy2rust/"
 authors = ["Robocopy2Rust Contributors"]
-description = "100% pure-Rust native Win32 (WinSafe) & cross-platform Iced GUI wrapper, job orchestrator, CLI, and MCP server for Microsoft Robocopy"
 keywords = ["robocopy", "windows", "backup", "gui", "mcp"]
 categories = ["command-line-utilities", "gui", "filesystem"]
 
@@ -33,7 +31,6 @@ guap-export = { path = "../guap-kit/crates/guap-export" }
 guap-mcp = { path = "../guap-kit/crates/guap-mcp" }
 
 anyhow = "1.0"
-thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = { version = "0.4", features = ["serde"] }

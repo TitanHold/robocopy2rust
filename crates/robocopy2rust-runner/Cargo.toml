@@ -6,6 +6,10 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
 description = "Cross-platform Robocopy process executor, real-time output/progress parser, and environment probe for robocopy2rust"
 
 [dependencies]

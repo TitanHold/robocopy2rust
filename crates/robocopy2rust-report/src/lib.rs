@@ -14,10 +14,17 @@ use guap_table::{
     CellValue, ColumnDef, ColumnType, Row, SortDirection, TableData, TableQuery, TableSchema, apply_query,
 };
 use robocopy2rust_core::decode_exit_code;
-use robocopy2rust_runner::{ParsedLineOutcome, RobocopyOutputParser, RunResult};
+use robocopy2rust_runner::{
+    MAX_CAPTURED_ERRORS, MAX_CAPTURED_FILE_ACTIONS, MAX_CAPTURED_LOG_LINES, ParsedLineOutcome, RobocopyOutputParser,
+    RunResult,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// Maximum Robocopy log file size read into memory by [`parse_log_file_to_run_result`] (64 MiB).
+pub const MAX_LOG_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReportFormat {
@@ -183,7 +190,27 @@ fn ensure_parent(path: &Path) -> Result<()> {
 /// Parses an existing Robocopy log file (UTF-8 or UTF-16LE `/UNILOG`) into a structured [`RunResult`]
 /// ready for HTML, JSON, or Markdown reporting.
 pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
-    let bytes = std::fs::read(path).with_context(|| format!("Failed to read log file {}", path.display()))?;
+    let meta = std::fs::metadata(path).with_context(|| format!("Failed to inspect log file {}", path.display()))?;
+    if meta.len() > MAX_LOG_FILE_BYTES {
+        anyhow::bail!(
+            "Log file {} ({} bytes) exceeds maximum allowed size ({} MiB).",
+            path.display(),
+            meta.len(),
+            MAX_LOG_FILE_BYTES / (1024 * 1024)
+        );
+    }
+    let file = std::fs::File::open(path).with_context(|| format!("Failed to open log file {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_LOG_FILE_BYTES) as usize);
+    file.take(MAX_LOG_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read log file {}", path.display()))?;
+    if (bytes.len() as u64) > MAX_LOG_FILE_BYTES {
+        anyhow::bail!(
+            "Log file {} exceeds maximum allowed size ({} MiB).",
+            path.display(),
+            MAX_LOG_FILE_BYTES / (1024 * 1024)
+        );
+    }
     let text = decode_log_bytes(&bytes)?;
 
     let mut parser = RobocopyOutputParser::new();
@@ -193,13 +220,20 @@ pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
     let mut file_actions = Vec::new();
     let mut errors = Vec::new();
     let mut log_lines = Vec::new();
+    let mut file_actions_truncated = 0usize;
+    let mut errors_truncated = 0usize;
+    let mut log_lines_truncated = 0usize;
     let mut hasher = Sha256::new();
 
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r').to_string();
         hasher.update(line.as_bytes());
         hasher.update(b"\n");
-        log_lines.push(line.clone());
+        if log_lines.len() < MAX_CAPTURED_LOG_LINES {
+            log_lines.push(line.clone());
+        } else {
+            log_lines_truncated += 1;
+        }
 
         let trimmed = line.trim();
         if let Some(v) = trimmed.strip_prefix("Source :") {
@@ -211,8 +245,20 @@ pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
         }
 
         match parser.feed_line(&line) {
-            ParsedLineOutcome::FileAction(rec) => file_actions.push(rec),
-            ParsedLineOutcome::Error(e) => errors.push(e),
+            ParsedLineOutcome::FileAction(rec) => {
+                if file_actions.len() < MAX_CAPTURED_FILE_ACTIONS {
+                    file_actions.push(rec);
+                } else {
+                    file_actions_truncated += 1;
+                }
+            }
+            ParsedLineOutcome::Error(e) => {
+                if errors.len() < MAX_CAPTURED_ERRORS {
+                    errors.push(e);
+                } else {
+                    errors_truncated += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -245,6 +291,7 @@ pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
     } else {
         format!("robocopy \"{}\" \"{}\" {}", source, destination, options_line)
     };
+    let truncated = log_lines_truncated > 0 || file_actions_truncated > 0 || errors_truncated > 0;
 
     Ok(RunResult {
         job_name: path
@@ -268,6 +315,10 @@ pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
         errors,
         log_lines,
         log_sha256: robocopy2rust_core::format::encode_hex_lower(&hasher.finalize()),
+        log_lines_truncated,
+        file_actions_truncated,
+        errors_truncated,
+        truncated,
     })
 }
 
@@ -387,5 +438,30 @@ mod tests {
         let manifest = write_report_custody_manifest(&written, &custody_path).unwrap();
         assert_eq!(manifest.artifact_count, 1);
         assert_eq!(manifest.leaves[0].path, "actions.csv");
+    }
+
+    #[test]
+    fn rejects_oversized_log_and_caps_captured_vectors() {
+        let tmp = TempDir::new().unwrap();
+        let huge = tmp.path().join("huge.log");
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(MAX_LOG_FILE_BYTES + 1).unwrap();
+        drop(f);
+
+        let err = parse_log_file_to_run_result(&huge).unwrap_err();
+        assert!(err.to_string().contains("exceeds maximum allowed size"), "got: {err}");
+
+        let many = tmp.path().join("many.log");
+        let mut content = String::new();
+        for i in 0..(MAX_CAPTURED_LOG_LINES + 50) {
+            content.push_str(&format!("\t    New File  \t\t     10\tC:\\Src\\f{i}.txt\n"));
+        }
+        std::fs::write(&many, content).unwrap();
+        let parsed = parse_log_file_to_run_result(&many).unwrap();
+        assert!(parsed.truncated);
+        assert_eq!(parsed.log_lines.len(), MAX_CAPTURED_LOG_LINES);
+        assert_eq!(parsed.log_lines_truncated, 50);
+        assert_eq!(parsed.file_actions.len(), MAX_CAPTURED_FILE_ACTIONS);
+        assert_eq!(parsed.file_actions_truncated, 50);
     }
 }

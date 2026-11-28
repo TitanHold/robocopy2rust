@@ -13,6 +13,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// Maximum number of log lines retained in memory on [`RunResult`].
+pub const MAX_CAPTURED_LOG_LINES: usize = 10_000;
+/// Maximum number of file action records retained in memory on [`RunResult`].
+pub const MAX_CAPTURED_FILE_ACTIONS: usize = 10_000;
+/// Maximum number of error strings retained in memory on [`RunResult`].
+pub const MAX_CAPTURED_ERRORS: usize = 10_000;
+/// Maximum raw byte length buffered per single output line before truncating.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResult {
     pub job_name: String,
@@ -32,6 +41,14 @@ pub struct RunResult {
     pub errors: Vec<String>,
     pub log_lines: Vec<String>,
     pub log_sha256: String,
+    #[serde(default)]
+    pub log_lines_truncated: usize,
+    #[serde(default)]
+    pub file_actions_truncated: usize,
+    #[serde(default)]
+    pub errors_truncated: usize,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +134,10 @@ pub fn spawn_job_runner(job: RobocopyJob, binary_override: Option<PathBuf>) -> (
                     errors: vec![err_msg.clone()],
                     log_lines: vec![err_msg],
                     log_sha256: digest,
+                    log_lines_truncated: 0,
+                    file_actions_truncated: 0,
+                    errors_truncated: 0,
+                    truncated: false,
                 };
                 let _ = tx.send(RunnerEvent::Finished(Box::new(fallback)));
             }
@@ -149,6 +170,62 @@ fn build_process_command(binary: &Path, args: &[String]) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+struct CaptureAccumulator {
+    file_actions: Vec<FileActionRecord>,
+    errors: Vec<String>,
+    log_lines: Vec<String>,
+    file_actions_truncated: usize,
+    errors_truncated: usize,
+    log_lines_truncated: usize,
+    max_file_actions: usize,
+    max_errors: usize,
+    max_log_lines: usize,
+}
+
+impl CaptureAccumulator {
+    fn new(max_log_lines: usize, max_file_actions: usize, max_errors: usize) -> Self {
+        Self {
+            file_actions: Vec::new(),
+            errors: Vec::new(),
+            log_lines: Vec::new(),
+            file_actions_truncated: 0,
+            errors_truncated: 0,
+            log_lines_truncated: 0,
+            max_file_actions,
+            max_errors,
+            max_log_lines,
+        }
+    }
+
+    fn push_log(&mut self, line: String) {
+        if self.log_lines.len() < self.max_log_lines {
+            self.log_lines.push(line);
+        } else {
+            self.log_lines_truncated += 1;
+        }
+    }
+
+    fn push_file_action(&mut self, rec: FileActionRecord) {
+        if self.file_actions.len() < self.max_file_actions {
+            self.file_actions.push(rec);
+        } else {
+            self.file_actions_truncated += 1;
+        }
+    }
+
+    fn push_error(&mut self, err: String) {
+        if self.errors.len() < self.max_errors {
+            self.errors.push(err);
+        } else {
+            self.errors_truncated += 1;
+        }
+    }
+
+    fn is_truncated(&self) -> bool {
+        self.log_lines_truncated > 0 || self.file_actions_truncated > 0 || self.errors_truncated > 0
+    }
 }
 
 fn execute_job_internal(
@@ -215,9 +292,7 @@ fn execute_job_internal(
     drop(line_tx);
 
     let mut parser = RobocopyOutputParser::new();
-    let mut file_actions = Vec::new();
-    let mut errors = Vec::new();
-    let mut log_lines = Vec::new();
+    let mut acc = CaptureAccumulator::new(MAX_CAPTURED_LOG_LINES, MAX_CAPTURED_FILE_ACTIONS, MAX_CAPTURED_ERRORS);
     let mut hasher = Sha256::new();
 
     for (is_err, line) in line_rx {
@@ -229,8 +304,8 @@ fn execute_job_internal(
 
         if is_err {
             if !line.trim().is_empty() {
-                errors.push(line.clone());
-                log_lines.push(format!("[stderr] {line}"));
+                acc.push_error(line.clone());
+                acc.push_log(format!("[stderr] {line}"));
                 emit(RunnerEvent::Error(line));
             }
             continue;
@@ -246,21 +321,21 @@ fn execute_job_internal(
                 continue;
             }
             ParsedLineOutcome::FileAction(rec) => {
-                log_lines.push(line);
-                file_actions.push(rec.clone());
+                acc.push_log(line);
+                acc.push_file_action(rec.clone());
                 emit(RunnerEvent::FileAction(rec));
             }
             ParsedLineOutcome::Error(err_txt) => {
-                log_lines.push(line);
-                errors.push(err_txt.clone());
+                acc.push_log(line);
+                acc.push_error(err_txt.clone());
                 emit(RunnerEvent::Error(err_txt));
             }
             ParsedLineOutcome::SummaryUpdated => {
-                log_lines.push(line);
+                acc.push_log(line);
                 emit(RunnerEvent::Summary(parser.summary.clone()));
             }
             _ => {
-                log_lines.push(line.clone());
+                acc.push_log(line.clone());
                 emit(RunnerEvent::LogLine(line));
             }
         }
@@ -287,6 +362,7 @@ fn execute_job_internal(
     let ended_at = Utc::now().to_rfc3339();
     let duration_secs = timer.elapsed().as_secs_f64();
     let log_sha256 = robocopy2rust_core::format::encode_hex_lower(&hasher.finalize());
+    let truncated = acc.is_truncated();
 
     Ok(RunResult {
         job_name: job.name.clone(),
@@ -302,20 +378,36 @@ fn execute_job_internal(
         exit_info,
         cancelled,
         summary: parser.summary,
-        file_actions,
-        errors,
-        log_lines,
+        file_actions: acc.file_actions,
+        errors: acc.errors,
+        log_lines: acc.log_lines,
         log_sha256,
+        log_lines_truncated: acc.log_lines_truncated,
+        file_actions_truncated: acc.file_actions_truncated,
+        errors_truncated: acc.errors_truncated,
+        truncated,
     })
 }
 
 /// Reads an arbitrary byte stream and emits lines split on either `\r` or `\n` (collapsing `\r\n`)
 /// so Robocopy's in-place percentage updates stream immediately without waiting for file completion.
+/// Individual lines are bounded to [`MAX_LINE_BYTES`] to prevent unbounded memory growth.
 fn stream_lines<R: Read>(reader: R, is_err: bool, tx: mpsc::Sender<(bool, String)>) {
     let mut buf_reader = BufReader::new(reader);
     let mut chunk = [0u8; 4096];
     let mut line_buf: Vec<u8> = Vec::with_capacity(512);
     let mut last_was_cr = false;
+    let mut line_truncated = false;
+
+    let flush_line = |buf: &mut Vec<u8>, truncated: &mut bool| {
+        let mut s = String::from_utf8_lossy(buf).into_owned();
+        if *truncated {
+            s.push_str(" ...[truncated]");
+            *truncated = false;
+        }
+        buf.clear();
+        let _ = tx.send((is_err, s));
+    };
 
     loop {
         match buf_reader.read(&mut chunk) {
@@ -323,22 +415,22 @@ fn stream_lines<R: Read>(reader: R, is_err: bool, tx: mpsc::Sender<(bool, String
             Ok(n) => {
                 for &b in &chunk[..n] {
                     if b == b'\r' {
-                        let s = String::from_utf8_lossy(&line_buf).into_owned();
-                        line_buf.clear();
-                        let _ = tx.send((is_err, s));
+                        flush_line(&mut line_buf, &mut line_truncated);
                         last_was_cr = true;
                     } else if b == b'\n' {
-                        if last_was_cr && line_buf.is_empty() {
+                        if last_was_cr && line_buf.is_empty() && !line_truncated {
                             last_was_cr = false;
                             continue;
                         }
                         last_was_cr = false;
-                        let s = String::from_utf8_lossy(&line_buf).into_owned();
-                        line_buf.clear();
-                        let _ = tx.send((is_err, s));
+                        flush_line(&mut line_buf, &mut line_truncated);
                     } else {
                         last_was_cr = false;
-                        line_buf.push(b);
+                        if line_buf.len() < MAX_LINE_BYTES {
+                            line_buf.push(b);
+                        } else {
+                            line_truncated = true;
+                        }
                     }
                 }
             }
@@ -346,9 +438,58 @@ fn stream_lines<R: Read>(reader: R, is_err: bool, tx: mpsc::Sender<(bool, String
         }
     }
 
-    if !line_buf.is_empty() {
-        let s = String::from_utf8_lossy(&line_buf).into_owned();
-        let _ = tx.send((is_err, s));
+    if !line_buf.is_empty() || line_truncated {
+        flush_line(&mut line_buf, &mut line_truncated);
+    }
+}
+
+#[cfg(test)]
+mod bounded_capture_tests {
+    use super::*;
+    use crate::output_parser::FileActionKind;
+
+    #[test]
+    fn stream_lines_caps_oversized_single_line_and_preserves_following_lines() {
+        let mut input = vec![b'A'; MAX_LINE_BYTES + 16_384];
+        input.extend_from_slice(b"\r\nsecond line\nthird line");
+
+        let (tx, rx) = mpsc::channel();
+        stream_lines(std::io::Cursor::new(input), false, tx);
+        let lines: Vec<String> = rx.into_iter().map(|(_, s)| s).collect();
+
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].ends_with(" ...[truncated]"));
+        assert_eq!(lines[0].len(), MAX_LINE_BYTES + " ...[truncated]".len());
+        assert_eq!(lines[1], "second line");
+        assert_eq!(lines[2], "third line");
+    }
+
+    #[test]
+    fn accumulator_caps_live_vectors_and_counts_truncation() {
+        let mut acc = CaptureAccumulator::new(MAX_CAPTURED_LOG_LINES, MAX_CAPTURED_FILE_ACTIONS, MAX_CAPTURED_ERRORS);
+        for i in 0..(MAX_CAPTURED_LOG_LINES + 25) {
+            acc.push_log(format!("line {i}"));
+        }
+        for i in 0..(MAX_CAPTURED_FILE_ACTIONS + 10) {
+            acc.push_file_action(FileActionRecord {
+                kind: FileActionKind::NewFile,
+                size_bytes: Some(1),
+                timestamp: None,
+                path: format!("f{i}.txt"),
+                raw_line: String::new(),
+            });
+        }
+        for i in 0..(MAX_CAPTURED_ERRORS + 5) {
+            acc.push_error(format!("err {i}"));
+        }
+
+        assert!(acc.is_truncated());
+        assert_eq!(acc.log_lines.len(), MAX_CAPTURED_LOG_LINES);
+        assert_eq!(acc.log_lines_truncated, 25);
+        assert_eq!(acc.file_actions.len(), MAX_CAPTURED_FILE_ACTIONS);
+        assert_eq!(acc.file_actions_truncated, 10);
+        assert_eq!(acc.errors.len(), MAX_CAPTURED_ERRORS);
+        assert_eq!(acc.errors_truncated, 5);
     }
 }
 

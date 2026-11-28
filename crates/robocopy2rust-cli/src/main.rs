@@ -92,8 +92,12 @@ pub struct McpArgs {
     #[arg(long)]
     pub tools: bool,
 
+    /// Permit dry-run previews on mutating MCP tools (requires dry_run=true per call; never applies changes)
+    #[arg(long, conflicts_with = "allow_mutating")]
+    pub dry_run_only: bool,
+
     /// Permit mutating MCP tools (run, report, profiles save/delete; still requires confirm_destructive=true per call)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "dry_run_only")]
     pub allow_mutating: bool,
 }
 
@@ -619,7 +623,11 @@ fn run_cli(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Commands::DryRun(exec) => {
-            let job = assemble_job(&exec.job_args)?.with_list_only();
+            let raw_job = assemble_job(&exec.job_args)?;
+            if print_validation_findings(&raw_job) {
+                bail!("Validation errors prevented Robocopy dry-run.");
+            }
+            let job = raw_job.with_list_only();
             execute_and_report(job, &exec)
         }
         Commands::Run(run) => {
@@ -731,6 +739,8 @@ fn run_cli(cli: Cli) -> Result<i32> {
             }
             let policy = if args.allow_mutating {
                 robocopy2rust_mcp::PolicyMode::AllowMutating
+            } else if args.dry_run_only {
+                robocopy2rust_mcp::PolicyMode::DryRunOnly
             } else {
                 robocopy2rust_mcp::PolicyMode::ReadOnlyOnly
             };
@@ -836,17 +846,37 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_mcp_allow_mutating_flag() {
+    fn cli_parses_mcp_policy_flags() {
         let default_mcp = Cli::try_parse_from(["robocopy2rust", "mcp"]).unwrap();
         match default_mcp.command {
-            Some(Commands::Mcp(m)) => assert!(!m.allow_mutating),
+            Some(Commands::Mcp(m)) => {
+                assert!(!m.allow_mutating);
+                assert!(!m.dry_run_only);
+            }
+            other => panic!("Unexpected command: {other:?}"),
+        }
+
+        let dry_mcp = Cli::try_parse_from(["robocopy2rust", "mcp", "--dry-run-only"]).unwrap();
+        match dry_mcp.command {
+            Some(Commands::Mcp(m)) => {
+                assert!(m.dry_run_only);
+                assert!(!m.allow_mutating);
+            }
             other => panic!("Unexpected command: {other:?}"),
         }
 
         let mutating_mcp = Cli::try_parse_from(["robocopy2rust", "mcp", "--allow-mutating"]).unwrap();
         match mutating_mcp.command {
-            Some(Commands::Mcp(m)) => assert!(m.allow_mutating),
+            Some(Commands::Mcp(m)) => {
+                assert!(m.allow_mutating);
+                assert!(!m.dry_run_only);
+            }
             other => panic!("Unexpected command: {other:?}"),
         }
+
+        assert!(
+            Cli::try_parse_from(["robocopy2rust", "mcp", "--dry-run-only", "--allow-mutating"]).is_err(),
+            "--dry-run-only and --allow-mutating must conflict"
+        );
     }
 }

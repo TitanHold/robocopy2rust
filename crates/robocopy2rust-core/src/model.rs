@@ -556,6 +556,173 @@ impl Default for RobocopyJob {
     }
 }
 
+pub(crate) fn is_known_robocopy_switch_key(key_upper: &str) -> bool {
+    matches!(
+        key_upper,
+        "S" | "E"
+            | "LEV"
+            | "Z"
+            | "B"
+            | "ZB"
+            | "J"
+            | "EFSRAW"
+            | "COPY"
+            | "SEC"
+            | "COPYALL"
+            | "NOCOPY"
+            | "SECFIX"
+            | "TIMFIX"
+            | "PURGE"
+            | "MIR"
+            | "MOV"
+            | "MOVE"
+            | "A+"
+            | "A-"
+            | "CREATE"
+            | "FAT"
+            | "256"
+            | "MON"
+            | "MOT"
+            | "RH"
+            | "PF"
+            | "IPG"
+            | "SJ"
+            | "SL"
+            | "MT"
+            | "DCOPY"
+            | "NODCOPY"
+            | "NOOFFLOAD"
+            | "COMPRESS"
+            | "SPARSE"
+            | "NOCLONE"
+            | "IOMAXSIZE"
+            | "IORATE"
+            | "THRESHOLD"
+            | "A"
+            | "M"
+            | "IA"
+            | "XA"
+            | "XF"
+            | "XD"
+            | "IF"
+            | "XC"
+            | "XN"
+            | "XO"
+            | "XX"
+            | "XL"
+            | "IS"
+            | "IT"
+            | "IM"
+            | "MAX"
+            | "MIN"
+            | "MAXAGE"
+            | "MINAGE"
+            | "MAXLAD"
+            | "MINLAD"
+            | "FFT"
+            | "DST"
+            | "XJ"
+            | "XJD"
+            | "XJF"
+            | "R"
+            | "W"
+            | "REG"
+            | "TBD"
+            | "LFSM"
+            | "L"
+            | "X"
+            | "V"
+            | "TS"
+            | "FP"
+            | "BYTES"
+            | "NS"
+            | "NC"
+            | "NFL"
+            | "NDL"
+            | "NP"
+            | "ETA"
+            | "LOG"
+            | "LOG+"
+            | "UNILOG"
+            | "UNILOG+"
+            | "TEE"
+            | "NJH"
+            | "NJS"
+            | "UNICODE"
+            | "JOB"
+            | "SAVE"
+            | "QUIT"
+            | "NOSD"
+            | "NODD"
+            | "SD"
+            | "DD"
+            | "?"
+            | "HELP"
+            | "DEBUG"
+            | "DEBUG2"
+    )
+}
+
+fn looks_like_robocopy_switch_raw(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty()
+        || trimmed == "/"
+        || trimmed == "\\"
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(r"\\")
+    {
+        return false;
+    }
+    let (is_slash, rest) = if let Some(r) = trimmed.strip_prefix('/') {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix('-') {
+        (false, r)
+    } else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+        return false;
+    }
+    if let Some((key, _val)) = rest.split_once(':') {
+        if key.is_empty() || key.contains('/') || key.contains('\\') {
+            return false;
+        }
+        let key_upper = key.to_ascii_uppercase();
+        return is_known_robocopy_switch_key(&key_upper)
+            || key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_' | b'?'));
+    }
+    if rest.contains('/') || rest.contains('\\') {
+        return false;
+    }
+    let key_upper = rest.to_ascii_uppercase();
+    if is_known_robocopy_switch_key(&key_upper) {
+        return true;
+    }
+    if is_slash {
+        true
+    } else {
+        rest.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_' | b'?'))
+    }
+}
+
+/// Returns `true` if `raw` matches Robocopy switch syntax (`/` or `-` prefix, e.g. `/MIR`,
+/// `-LOG:C:\out.log`, `/REG`, `/JOB:evil`, `/MON:1`, or a single-segment `/token` with no
+/// second path separator), while permitting valid Windows paths (`C:\Src`, `\\server\share\dir`,
+/// `.\rel`) and valid POSIX paths (`/`, `/tmp/robocopy_test/src`, `/var/data/dst`).
+pub fn looks_like_robocopy_switch(raw: &str) -> bool {
+    if looks_like_robocopy_switch_raw(raw) {
+        return true;
+    }
+    let norm = crate::command::normalize_robocopy_path(raw);
+    if norm == raw {
+        return false;
+    }
+    looks_like_robocopy_switch_raw(&norm)
+}
+
 fn destructive_switch_for_raw(raw: &str) -> Option<&'static str> {
     let up = raw.trim().trim_matches('"').trim().to_ascii_uppercase();
     if up == "/MIR" || up == "-MIR" {
@@ -609,7 +776,7 @@ fn is_side_effect_switch_raw(raw: &str) -> bool {
         || rest == "MOV"
 }
 
-fn is_side_effect_switch_token(arg: &str) -> bool {
+pub fn is_side_effect_switch_token(arg: &str) -> bool {
     if is_side_effect_switch_raw(arg) {
         return true;
     }
@@ -649,12 +816,12 @@ impl RobocopyJob {
     }
 
     fn raw_token_streams(&self) -> impl Iterator<Item = &str> {
-        self.extra_args
-            .iter()
-            .chain(self.file_specs.iter())
-            .chain(self.selection.exclude_files.iter())
-            .chain(self.selection.exclude_dirs.iter())
-            .map(String::as_str)
+        [self.source.as_str(), self.destination.as_str()]
+            .into_iter()
+            .chain(self.extra_args.iter().map(String::as_str))
+            .chain(self.file_specs.iter().map(String::as_str))
+            .chain(self.selection.exclude_files.iter().map(String::as_str))
+            .chain(self.selection.exclude_dirs.iter().map(String::as_str))
     }
 
     /// True if executing this job can delete or remove destination/source files (`/MIR`, `/PURGE`, `/MOVE`, `/MOV`),
@@ -675,7 +842,7 @@ impl RobocopyJob {
     }
 
     /// Returns a list of active destructive switch names regardless of `/L`,
-    /// including unparsed switches passed via `extra_args`, raw token lists, and `/JOB:` files.
+    /// including unparsed switches passed via `extra_args`, positional paths, raw token lists, and `/JOB:` files.
     pub fn destructive_switch_names(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         let mut push_unique = |flag: &'static str| {
@@ -707,7 +874,7 @@ impl RobocopyJob {
 
     /// Returns a safe `/L` list-only preview clone of this job with clear file-level output enabled,
     /// stripping any disk/registry-mutating side-effect options (`/REG`, `/LOG:`, `/SAVE:`, `/JOB:`,
-    /// `/MON:`, `/MOT:`, raw `extra_args`, and switch-like tokens in file/exclusion lists).
+    /// `/MON:`, `/MOT:`, raw `extra_args`, and switch-like tokens in source/destination/file/exclusion lists).
     pub fn with_list_only(&self) -> Self {
         let mut cloned = self.clone();
         cloned.logging.list_only = true;
@@ -724,17 +891,23 @@ impl RobocopyJob {
         cloned.copy.monitor_changes = None;
         cloned.copy.monitor_minutes = None;
         cloned.extra_args.clear();
+        if looks_like_robocopy_switch(&cloned.source) || is_side_effect_switch_token(&cloned.source) {
+            cloned.source.clear();
+        }
+        if looks_like_robocopy_switch(&cloned.destination) || is_side_effect_switch_token(&cloned.destination) {
+            cloned.destination.clear();
+        }
         cloned
             .file_specs
-            .retain(|s| !s.trim().trim_matches('"').trim().starts_with('/') && !is_side_effect_switch_token(s));
+            .retain(|s| !looks_like_robocopy_switch(s) && !is_side_effect_switch_token(s));
         cloned
             .selection
             .exclude_files
-            .retain(|s| !s.trim().trim_matches('"').trim().starts_with('/') && !is_side_effect_switch_token(s));
+            .retain(|s| !looks_like_robocopy_switch(s) && !is_side_effect_switch_token(s));
         cloned
             .selection
             .exclude_dirs
-            .retain(|s| !is_side_effect_switch_token(s));
+            .retain(|s| !looks_like_robocopy_switch(s) && !is_side_effect_switch_token(s));
         cloned
     }
 }
@@ -744,7 +917,79 @@ mod security_tests {
     use super::*;
 
     #[test]
-    fn destructive_flags_detect_extra_args_and_job_files() {
+    fn looks_like_robocopy_switch_handles_slash_dash_and_valid_paths() {
+        for sw in [
+            "/LOG:C:\\target",
+            "/LOG+:C:\\target",
+            "/UNILOG:C:\\target",
+            "/UNILOG+:/tmp/evil.log",
+            "/SAVE:evil",
+            "/JOB:evil",
+            "/REG",
+            "/MIR",
+            "/MIR/",
+            "\"/MIR\"",
+            "/PURGE",
+            "/MOVE",
+            "/MOV",
+            "/MON:1",
+            "/MOT:5",
+            "/QUIT",
+            "/NOSD",
+            "/NODD",
+            "/IF",
+            "/XF",
+            "/XD",
+            "/L",
+            "/E",
+            "/S",
+            "-LOG:C:\\evil",
+            "-LOG+:/tmp/out.log",
+            "-MIR",
+            "-PURGE",
+            "-JOB:evil",
+            "-REG",
+            "-MON:1",
+            "-SAVE:evil",
+            "-QUIT",
+            "-L",
+            "-E",
+            "-S",
+        ] {
+            assert!(
+                looks_like_robocopy_switch(sw),
+                "expected switch syntax to be detected: {sw}"
+            );
+        }
+
+        for valid_path in [
+            r"C:\Src",
+            r"D:\Dst",
+            r"\\server\share\dir",
+            r"//server/share/dir",
+            r".\rel",
+            "./rel",
+            "../rel",
+            "/",
+            "/tmp/robocopy_test/src",
+            "/var/data/dst",
+            "/home/user/dst",
+            "/data/projects",
+            "/tmp/ignored",
+            "/a/b/c",
+            "*.rs",
+            ".git",
+            "-report.txt",
+        ] {
+            assert!(
+                !looks_like_robocopy_switch(valid_path),
+                "valid path/spec must NOT be flagged as switch: {valid_path}"
+            );
+        }
+    }
+
+    #[test]
+    fn destructive_flags_detect_extra_args_positional_paths_and_job_files() {
         let mut job = RobocopyJob::default();
         assert!(!job.has_destructive_flags());
 
@@ -752,26 +997,75 @@ mod security_tests {
         assert!(job.has_destructive_flags());
         assert_eq!(job.destructive_switch_names(), vec!["/MIR"]);
 
-        let mut job_smuggled = RobocopyJob::default();
-        job_smuggled.file_specs = vec!["*.txt".to_string(), "/PURGE".to_string()];
+        let job_smuggled = RobocopyJob {
+            file_specs: vec!["*.txt".to_string(), "/PURGE".to_string()],
+            ..Default::default()
+        };
         assert!(job_smuggled.has_destructive_flags());
         assert!(job_smuggled.destructive_switch_names().contains(&"/PURGE"));
 
-        let mut job_rcj = RobocopyJob::default();
-        job_rcj.logging.list_only = true;
-        job_rcj.job_files.load_job = Some("nightly".to_string());
+        let job_pos_mir = RobocopyJob {
+            source: "/MIR".to_string(),
+            destination: r"C:\Root\Sub".to_string(),
+            file_specs: vec![r"C:\Root".to_string()],
+            ..Default::default()
+        };
+        assert!(job_pos_mir.has_destructive_flags());
+        assert!(job_pos_mir.destructive_switch_names().contains(&"/MIR"));
+
+        let job_pos_dash_job = RobocopyJob {
+            source: "-JOB:evil".to_string(),
+            destination: r"D:\Dst".to_string(),
+            logging: LoggingOptions {
+                list_only: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(job_pos_dash_job.has_destructive_flags());
+        assert!(job_pos_dash_job.destructive_switch_names().contains(&"/JOB"));
+
+        let job_rcj = RobocopyJob {
+            logging: LoggingOptions {
+                list_only: true,
+                ..Default::default()
+            },
+            job_files: JobFileOptions {
+                load_job: Some("nightly".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         assert!(job_rcj.has_destructive_flags());
         assert!(job_rcj.destructive_switch_names().contains(&"/JOB"));
 
-        let mut job_rcj_extra = RobocopyJob::default();
-        job_rcj_extra.logging.list_only = true;
-        job_rcj_extra.extra_args = vec!["-job:evil".to_string()];
+        let job_rcj_extra = RobocopyJob {
+            logging: LoggingOptions {
+                list_only: true,
+                ..Default::default()
+            },
+            extra_args: vec!["-job:evil".to_string()],
+            ..Default::default()
+        };
         assert!(job_rcj_extra.has_destructive_flags());
 
         // Quoted and trailing-slash variants smuggled via exclude_dirs must also be caught
-        for smuggled in ["\"/MIR\"", "/MIR/", "\"/PURGE\"", "/PURGE/", "\"/JOB:evil\""] {
-            let mut job_xd = RobocopyJob::default();
-            job_xd.selection.exclude_dirs = vec![smuggled.to_string()];
+        for smuggled in [
+            "\"/MIR\"",
+            "/MIR/",
+            "-MIR",
+            "\"/PURGE\"",
+            "/PURGE/",
+            "-PURGE",
+            "\"/JOB:evil\"",
+        ] {
+            let job_xd = RobocopyJob {
+                selection: FileSelectionOptions {
+                    exclude_dirs: vec![smuggled.to_string()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
             assert!(
                 job_xd.has_destructive_flags(),
                 "exclude_dirs token {smuggled} must be flagged destructive"
@@ -781,9 +1075,11 @@ mod security_tests {
 
     #[test]
     fn with_list_only_strips_side_effect_switches() {
-        let mut job = RobocopyJob::default();
-        job.source = r"C:\Src".to_string();
-        job.destination = r"D:\Dst".to_string();
+        let mut job = RobocopyJob {
+            source: r"C:\Src".to_string(),
+            destination: r"D:\Dst".to_string(),
+            ..Default::default()
+        };
         job.retry.save_defaults_to_registry = true;
         job.logging.log_mode = LogFileMode::Overwrite;
         job.logging.log_path = Some("C:\\out.log".to_string());
@@ -791,25 +1087,39 @@ mod security_tests {
         job.job_files.load_job = Some("loaded".to_string());
         job.copy.monitor_changes = Some(1);
         job.copy.monitor_minutes = Some(5);
-        job.extra_args = vec!["/REG".to_string(), "/LOG:evil.log".to_string(), "/MIR".to_string()];
+        job.extra_args = vec![
+            "/REG".to_string(),
+            "/LOG:evil.log".to_string(),
+            "-LOG:dash.log".to_string(),
+            "/MIR".to_string(),
+        ];
         job.file_specs = vec![
             "*.rs".to_string(),
             "/REG".to_string(),
+            "-REG".to_string(),
             "\"/LOG:smuggled.log\"".to_string(),
+            "-LOG:smuggled_dash.log".to_string(),
             "/JOB:smuggled".to_string(),
         ];
-        job.selection.exclude_files = vec!["*.tmp".to_string(), "\"/SAVE:smuggled\"".to_string()];
+        job.selection.exclude_files = vec![
+            "*.tmp".to_string(),
+            "\"/SAVE:smuggled\"".to_string(),
+            "-SAVE:dash".to_string(),
+        ];
         job.selection.exclude_dirs = vec![
             ".git".to_string(),
             "/tmp/ignored".to_string(),
             "/REG".to_string(),
+            "-REG".to_string(),
             "\"/REG\"".to_string(),
             "/REG/".to_string(),
             "\"/LOG:evil.log\"".to_string(),
+            "-LOG:evil_dash.log".to_string(),
             "\"/SAVE:evil\"".to_string(),
             "\"/JOB:evil\"".to_string(),
             "\"/MIR\"".to_string(),
             "/MIR/".to_string(),
+            "-MIR".to_string(),
             "\"/PURGE\"".to_string(),
             "/PURGE/".to_string(),
         ];
@@ -832,13 +1142,19 @@ mod security_tests {
         let argv = crate::command::build_args(&safe);
         for forbidden in [
             "/REG",
+            "-REG",
             "/LOG:evil.log",
+            "-LOG:dash.log",
             "/LOG:smuggled.log",
+            "-LOG:smuggled_dash.log",
+            "-LOG:evil_dash.log",
             "/SAVE:evil",
             "/SAVE:smuggled",
+            "-SAVE:dash",
             "/JOB:evil",
             "/JOB:smuggled",
             "/MIR",
+            "-MIR",
             "/PURGE",
         ] {
             assert!(
@@ -846,5 +1162,18 @@ mod security_tests {
                 "with_list_only build_args leaked {forbidden}: {argv:?}"
             );
         }
+
+        // Positional switch injection in source/destination must also be stripped by with_list_only()
+        let pos_injected = RobocopyJob {
+            source: "/LOG:C:\\target".to_string(),
+            destination: "-REG".to_string(),
+            ..Default::default()
+        };
+        let safe_pos = pos_injected.with_list_only();
+        assert!(safe_pos.source.is_empty());
+        assert!(safe_pos.destination.is_empty());
+        let pos_argv = crate::command::build_args(&safe_pos);
+        assert!(!pos_argv.iter().any(|a| a.eq_ignore_ascii_case("/LOG:C:\\target")));
+        assert!(!pos_argv.iter().any(|a| a.eq_ignore_ascii_case("-REG")));
     }
 }

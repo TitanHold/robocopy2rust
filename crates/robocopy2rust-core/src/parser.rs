@@ -1,4 +1,6 @@
-use crate::model::{CopyFlags, DirCopyFlags, FileAttrFlags, LogFileMode, RobocopyJob, SparseMode};
+use crate::model::{
+    CopyFlags, DirCopyFlags, FileAttrFlags, LogFileMode, RobocopyJob, SparseMode, looks_like_robocopy_switch,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,15 +112,15 @@ pub fn parse_tokens(tokens: &[String]) -> ParseResult {
             continue;
         }
 
-        if tok.starts_with('/') {
+        if looks_like_robocopy_switch(tok) {
             seen_switch = true;
             section = MultiListSection::None;
             let upper = tok.to_ascii_uppercase();
-            if upper == "/XF" {
+            if upper == "/XF" || upper == "-XF" {
                 section = MultiListSection::Xf;
                 continue;
             }
-            if upper == "/XD" {
+            if upper == "/XD" || upper == "-XD" {
                 section = MultiListSection::Xd;
                 continue;
             }
@@ -154,7 +156,11 @@ pub(crate) fn apply_switch(tok: &str, job: &mut RobocopyJob, warnings: &mut Vec<
         Some((k, v)) => (k, Some(v)),
         None => (tok, None),
     };
-    let key = key_raw.to_ascii_uppercase();
+    let key_body = key_raw
+        .strip_prefix('/')
+        .or_else(|| key_raw.strip_prefix('-'))
+        .unwrap_or(key_raw);
+    let key = format!("/{}", key_body.to_ascii_uppercase());
     let val = val_opt.unwrap_or("").trim();
 
     match key.as_str() {
@@ -529,5 +535,33 @@ mod tests {
             "expected missing value warning, got: {:?}",
             parsed.warnings
         );
+    }
+
+    #[test]
+    fn parses_dash_switches_and_preserves_posix_paths() {
+        let dash = parse_command_line(r#"robocopy "C:\Src" "D:\Dst" -MIR -LOG:C:\evil.log -REG -XF *.tmp -XD .git"#);
+        assert!(dash.warnings.is_empty(), "warnings: {:?}", dash.warnings);
+        assert_eq!(dash.job.source, r"C:\Src");
+        assert_eq!(dash.job.destination, r"D:\Dst");
+        assert!(dash.job.copy.mirror);
+        assert!(dash.job.copy.purge);
+        assert!(dash.job.retry.save_defaults_to_registry);
+        assert_eq!(dash.job.logging.log_mode, LogFileMode::Overwrite);
+        assert_eq!(dash.job.logging.log_path.as_deref(), Some(r"C:\evil.log"));
+        assert_eq!(dash.job.selection.exclude_files, vec!["*.tmp"]);
+        assert_eq!(dash.job.selection.exclude_dirs, vec![".git"]);
+
+        let leading_dash = parse_command_line(r"robocopy -LOG:C:\evil C:\Src D:\Dst");
+        assert_eq!(leading_dash.job.source, "");
+        assert_eq!(leading_dash.job.destination, "");
+        assert_eq!(leading_dash.job.logging.log_mode, LogFileMode::Overwrite);
+        assert_eq!(leading_dash.job.logging.log_path.as_deref(), Some(r"C:\evil"));
+
+        let posix = parse_command_line("robocopy /tmp/robocopy_test/src /var/data/dst /E -L");
+        assert!(posix.warnings.is_empty(), "warnings: {:?}", posix.warnings);
+        assert_eq!(posix.job.source, "/tmp/robocopy_test/src");
+        assert_eq!(posix.job.destination, "/var/data/dst");
+        assert!(posix.job.copy.subdirectories_including_empty);
+        assert!(posix.job.logging.list_only);
     }
 }

@@ -1,6 +1,6 @@
 use crate::command::normalize_robocopy_path;
 use crate::format::is_valid_kmg_spec;
-use crate::model::{LogFileMode, RobocopyJob};
+use crate::model::{LogFileMode, RobocopyJob, is_side_effect_switch_token, looks_like_robocopy_switch};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,53 +60,73 @@ fn canonical_or_normalized(raw: &str) -> String {
     }
     let trimmed = raw.trim().trim_matches('"').trim();
     let lookup = if trimmed == "/" { "/" } else { norm.as_str() };
-    let candidate_path: std::path::PathBuf =
-        if !is_windows_drive_or_unc(lookup) && !lookup.starts_with('/') && !lookup.starts_with('\\') {
-            if let Ok(cwd) = std::env::current_dir() {
-                cwd.join(lookup)
+    let is_win_path = is_windows_drive_or_unc(lookup);
+    let resolved = if !cfg!(windows) && is_win_path {
+        lookup.to_string()
+    } else {
+        let candidate_path: std::path::PathBuf =
+            if !is_win_path && !lookup.starts_with('/') && !lookup.starts_with('\\') {
+                if let Ok(cwd) = std::env::current_dir() {
+                    cwd.join(lookup)
+                } else {
+                    std::path::PathBuf::from(lookup)
+                }
             } else {
                 std::path::PathBuf::from(lookup)
-            }
-        } else {
-            std::path::PathBuf::from(lookup)
-        };
-    let resolved = resolve_longest_existing_path(&candidate_path)
-        .or_else(|| {
-            // If path ended with `..` under a non-existent child, collapse lexically once and retry canonicalization.
-            let mut collapsed = std::path::PathBuf::new();
-            for comp in candidate_path.components() {
-                match comp {
-                    std::path::Component::CurDir => {}
-                    std::path::Component::ParentDir => {
-                        collapsed.pop();
+            };
+        resolve_longest_existing_path(&candidate_path)
+            .or_else(|| {
+                // If path ended with `..` under a non-existent child, collapse lexically once and retry canonicalization.
+                let mut collapsed = std::path::PathBuf::new();
+                for comp in candidate_path.components() {
+                    match comp {
+                        std::path::Component::CurDir => {}
+                        std::path::Component::ParentDir => {
+                            collapsed.pop();
+                        }
+                        other => collapsed.push(other.as_os_str()),
                     }
-                    other => collapsed.push(other.as_os_str()),
                 }
-            }
-            if collapsed.as_os_str().is_empty() {
-                None
-            } else {
-                resolve_longest_existing_path(&collapsed)
-            }
-        })
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| lookup.to_string());
-
-    let stripped = if let Some(unc) = resolved.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(unc) = resolved.strip_prefix(r"\\?\unc\") {
-        format!(r"\\{unc}")
-    } else if let Some(rest) = resolved.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        resolved
+                if collapsed.as_os_str().is_empty() {
+                    None
+                } else {
+                    resolve_longest_existing_path(&collapsed)
+                }
+            })
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| lookup.to_string())
     };
 
-    let lower = stripped.replace('/', "\\").to_ascii_lowercase();
+    let lower_raw = resolved.replace('/', "\\").to_ascii_lowercase();
+    let lower = if let Some(unc) = lower_raw
+        .strip_prefix(r"\\?\unc\")
+        .or_else(|| lower_raw.strip_prefix(r"\\.\unc\"))
+    {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = lower_raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| lower_raw.strip_prefix(r"\\.\"))
+    {
+        rest.to_string()
+    } else {
+        lower_raw
+    };
+
+    fn norm_win_comp(s: &str) -> &str {
+        if s == "." || s == ".." {
+            return s;
+        }
+        let t = s.trim_end_matches(['.', ' ']);
+        if t.is_empty() { s } else { t }
+    }
+
     let (prefix, rest): (String, Vec<&str>) = if let Some(after_unc) = lower.strip_prefix(r"\\") {
         let mut parts = after_unc.split('\\').filter(|s| !s.is_empty());
         match (parts.next(), parts.next()) {
-            (Some(server), Some(share)) => (format!(r"\\{server}\{share}"), parts.collect()),
+            (Some(server), Some(share)) => (
+                format!(r"\\{}\{}", norm_win_comp(server), norm_win_comp(share)),
+                parts.collect(),
+            ),
             _ => (
                 r"\\".to_string(),
                 after_unc.split('\\').filter(|s| !s.is_empty()).collect(),
@@ -128,17 +148,19 @@ fn canonical_or_normalized(raw: &str) -> String {
 
     let mut stack: Vec<&str> = Vec::with_capacity(rest.len());
     for seg in rest {
-        match seg {
-            "." | "" => {}
-            ".." => {
-                if !stack.is_empty() && stack.last() != Some(&"..") {
-                    stack.pop();
-                } else if prefix.is_empty() {
-                    stack.push("..");
-                }
-            }
-            other => stack.push(other),
+        let trimmed_ws = seg.trim_end_matches(' ');
+        if trimmed_ws.is_empty() || trimmed_ws == "." {
+            continue;
         }
+        if trimmed_ws == ".." {
+            if !stack.is_empty() && stack.last() != Some(&"..") {
+                stack.pop();
+            } else if prefix.is_empty() {
+                stack.push("..");
+            }
+            continue;
+        }
+        stack.push(norm_win_comp(seg));
     }
 
     if prefix == "\\" {
@@ -216,6 +238,61 @@ pub fn validate_job(job: &RobocopyJob) -> Vec<ValidationFinding> {
             message: "Destination directory is empty.".to_string(),
             suggestion: Some("Select a destination folder or check /NODD when using /QUIT.".to_string()),
         });
+    }
+
+    if !job.source.trim().is_empty()
+        && (looks_like_robocopy_switch(&job.source) || is_side_effect_switch_token(&job.source))
+    {
+        findings.push(ValidationFinding {
+            code: "SWITCH_IN_PATH".to_string(),
+            severity: ValidationSeverity::Error,
+            message: format!(
+                "Source path '{}' looks like a Robocopy switch rather than a directory path.",
+                job.source.trim()
+            ),
+            suggestion: Some(
+                "Pass Robocopy options as structured job settings instead of inside the source path.".to_string(),
+            ),
+        });
+    }
+
+    if !job.destination.trim().is_empty()
+        && (looks_like_robocopy_switch(&job.destination) || is_side_effect_switch_token(&job.destination))
+    {
+        findings.push(ValidationFinding {
+            code: "SWITCH_IN_PATH".to_string(),
+            severity: ValidationSeverity::Error,
+            message: format!(
+                "Destination path '{}' looks like a Robocopy switch rather than a directory path.",
+                job.destination.trim()
+            ),
+            suggestion: Some(
+                "Pass Robocopy options as structured job settings instead of inside the destination path.".to_string(),
+            ),
+        });
+    }
+
+    for (field_name, items) in [
+        ("file_specs", &job.file_specs),
+        ("exclude_files", &job.selection.exclude_files),
+        ("exclude_dirs", &job.selection.exclude_dirs),
+    ] {
+        for item in items {
+            if !item.trim().is_empty() && (looks_like_robocopy_switch(item) || is_side_effect_switch_token(item)) {
+                findings.push(ValidationFinding {
+                    code: "SWITCH_IN_PATH".to_string(),
+                    severity: ValidationSeverity::Error,
+                    message: format!(
+                        "Entry '{}' in {field_name} looks like a Robocopy switch rather than a path or file pattern.",
+                        item.trim()
+                    ),
+                    suggestion: Some(
+                        "Remove Robocopy switch syntax from file/exclusion lists and use dedicated job options."
+                            .to_string(),
+                    ),
+                });
+            }
+        }
     }
 
     let (same, dst_in_src, src_in_dst) = path_nesting(&job.source, &job.destination);
@@ -604,5 +681,113 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
         );
+    }
+
+    #[test]
+    fn rejects_switch_injection_in_positional_paths_and_allows_valid_paths() {
+        for (src, dst) in [
+            ("/LOG:C:\\target", r"D:\Dst"),
+            (r"C:\Src", "/REG"),
+            ("/JOB:evil", r"D:\Dst"),
+            ("/MON:1", r"D:\Dst"),
+            ("-LOG:C:\\evil", r"D:\Dst"),
+            (r"C:\Src", "-PURGE"),
+            ("/MIR", r"C:\Root\Sub"),
+        ] {
+            let job = RobocopyJob {
+                source: src.to_string(),
+                destination: dst.to_string(),
+                ..Default::default()
+            };
+            let findings = validate_job(&job);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.code == "SWITCH_IN_PATH" && f.severity == ValidationSeverity::Error),
+                "expected SWITCH_IN_PATH error for source={src:?}, destination={dst:?}, got: {findings:?}"
+            );
+        }
+
+        // Exact P0-A destructive bypass case: source="/MIR", destination="C:\\Root\\Sub", file_specs=["C:\\Root"]
+        let bypass_job = RobocopyJob {
+            source: "/MIR".to_string(),
+            destination: r"C:\Root\Sub".to_string(),
+            file_specs: vec![r"C:\Root".to_string()],
+            ..Default::default()
+        };
+        assert!(bypass_job.has_destructive_flags());
+        let bypass_findings = validate_job(&bypass_job);
+        assert!(
+            bypass_findings
+                .iter()
+                .any(|f| f.code == "SWITCH_IN_PATH" && f.severity == ValidationSeverity::Error)
+        );
+        assert!(bypass_findings.iter().any(|f| f.code == "DESTRUCTIVE_FLAGS_ACTIVE"));
+
+        // Valid Windows & POSIX paths must produce zero errors
+        for (src, dst) in [
+            (r"C:\Src", r"D:\Dst"),
+            (r"\\server\share\dir", r"D:\Backup"),
+            (r".\rel", r".\other_rel"),
+            ("/tmp/robocopy_test/src", "/var/data/dst"),
+        ] {
+            let job = RobocopyJob {
+                source: src.to_string(),
+                destination: dst.to_string(),
+                ..Default::default()
+            };
+            let errs: Vec<_> = validate_job(&job)
+                .into_iter()
+                .filter(|f| f.severity == ValidationSeverity::Error)
+                .collect();
+            assert!(
+                errs.is_empty(),
+                "valid paths source={src:?}, destination={dst:?} produced unexpected errors: {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalizes_device_prefixes_mixed_case_unc_and_trailing_dots_spaces() {
+        // \\.\ and \\?\Unc\ and trailing dots/spaces must not evade SAME_SRC_DST
+        for (src, dst) in [
+            (r"\\.\C:\Data\Src", r"C:\Data\Src"),
+            (r"\\?\Unc\Server\Share\Dir", r"\\server\share\dir"),
+            (r"\\.\UNC\Server\Share\Dir", r"\\server\share\dir"),
+            (r"C:\Data.\Src ", r"C:\Data\Src"),
+            (r"C:\Data..\Src...", r"C:\Data\Src"),
+        ] {
+            let job = RobocopyJob {
+                source: src.to_string(),
+                destination: dst.to_string(),
+                ..Default::default()
+            };
+            assert!(
+                validate_job(&job)
+                    .iter()
+                    .any(|f| f.code == "SAME_SRC_DST" && f.severity == ValidationSeverity::Error),
+                "expected SAME_SRC_DST for src={src:?} dst={dst:?}"
+            );
+        }
+
+        // \\.\ and \\?\Unc\ and trailing dots/spaces must not evade DESTRUCTIVE_SRC_IN_DST
+        for (src, dst) in [
+            (r"\\.\C:\Root.\Sub ", r"C:\Root"),
+            (r"\\?\Unc\Server\Share\Sub", r"\\server\share"),
+            (r"C:\Root..\Sub", r"C:\Root."),
+        ] {
+            let mut job = RobocopyJob {
+                source: src.to_string(),
+                destination: dst.to_string(),
+                ..Default::default()
+            };
+            job.copy.mirror = true;
+            assert!(
+                validate_job(&job)
+                    .iter()
+                    .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error),
+                "expected DESTRUCTIVE_SRC_IN_DST for src={src:?} dst={dst:?}"
+            );
+        }
     }
 }

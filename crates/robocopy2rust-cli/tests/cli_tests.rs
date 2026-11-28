@@ -158,4 +158,48 @@ fn mcp_cli_enforces_readonly_default_and_supports_allow_mutating() {
             .unwrap()
             .contains("confirm_destructive=true")
     );
+
+    // --dry-run-only denies non-dry-run mutating call and permits dry_run=true preview without touching disk
+    let mut dry_deny_child = bin()
+        .args(["mcp", "--dry-run-only"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    dry_deny_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all((req.to_string() + "\n").as_bytes())
+        .unwrap();
+    drop(dry_deny_child.stdin.take());
+    let dry_deny_out = dry_deny_child.wait_with_output().expect("wait");
+    let dry_deny_val: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&dry_deny_out.stdout).trim()).expect("valid JSON-RPC");
+    assert_eq!(dry_deny_val["error"]["code"], -32003);
+    assert!(
+        dry_deny_val["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DryRunOnly")
+    );
+
+    let preview_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"robocopy2rust_profiles","arguments":{"action":"save","name":"preview","dry_run":true}}}"#;
+    let mut dry_ok_child = bin()
+        .args(["mcp", "--dry-run-only"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    dry_ok_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all((preview_req.to_string() + "\n").as_bytes())
+        .unwrap();
+    drop(dry_ok_child.stdin.take());
+    let dry_ok_out = dry_ok_child.wait_with_output().expect("wait");
+    let dry_ok_val: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&dry_ok_out.stdout).trim()).expect("valid JSON-RPC");
+    assert_eq!(dry_ok_val["result"]["isError"], false);
 }

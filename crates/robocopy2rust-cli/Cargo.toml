@@ -6,6 +6,10 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
 description = "Unified CLI orchestrator for robocopy2rust (build, parse, decode, dry-run, run, profile, report, env, mcp, gui)"
 
 [[bin]]
