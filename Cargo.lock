@@ -1264,6 +1264,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "guap-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "guap-table",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "guap-table"
 version = "0.1.0"
 dependencies = [
@@ -2772,6 +2784,7 @@ dependencies = [
 name = "robocopy2rust-mcp"
 version = "0.1.0"
 dependencies = [
+ "guap-mcp",
  "robocopy2rust-core",
  "robocopy2rust-report",
  "robocopy2rust-runner",

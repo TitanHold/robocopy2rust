@@ -30,6 +30,7 @@ robocopy2rust-report = { path = "crates/robocopy2rust-report" }
 robocopy2rust-mcp = { path = "crates/robocopy2rust-mcp" }
 guap-table = { path = "../guap-kit/crates/guap-table" }
 guap-export = { path = "../guap-kit/crates/guap-export" }
+guap-mcp = { path = "../guap-kit/crates/guap-mcp" }
 
 anyhow = "1.0"
 thiserror = "2.0"

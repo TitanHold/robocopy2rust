@@ -18,17 +18,167 @@ pub struct ValidationFinding {
     pub suggestion: Option<String>,
 }
 
-fn same_or_nested_path(src: &str, dst: &str) -> (bool, bool) {
-    let s = normalize_robocopy_path(src).replace('/', "\\").to_ascii_lowercase();
-    let d = normalize_robocopy_path(dst).replace('/', "\\").to_ascii_lowercase();
+fn is_windows_drive_or_unc(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let is_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let is_unc = s.starts_with(r"\\") || s.starts_with("//");
+    is_drive || is_unc
+}
+
+fn resolve_longest_existing_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut missing_suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    while let Some(name) = cur.file_name() {
+        missing_suffix.push(name.to_os_string());
+        let parent = cur.parent()?;
+        let lookup_parent = if parent.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(mut canon_parent) = std::fs::canonicalize(lookup_parent) {
+            for part in missing_suffix.into_iter().rev() {
+                canon_parent.push(part);
+            }
+            return Some(canon_parent);
+        }
+        if parent.as_os_str().is_empty() {
+            return None;
+        }
+        cur = parent;
+    }
+    None
+}
+
+fn canonical_or_normalized(raw: &str) -> String {
+    let norm = normalize_robocopy_path(raw);
+    if norm.is_empty() {
+        return String::new();
+    }
+    let trimmed = raw.trim().trim_matches('"').trim();
+    let lookup = if trimmed == "/" { "/" } else { norm.as_str() };
+    let candidate_path: std::path::PathBuf =
+        if !is_windows_drive_or_unc(lookup) && !lookup.starts_with('/') && !lookup.starts_with('\\') {
+            if let Ok(cwd) = std::env::current_dir() {
+                cwd.join(lookup)
+            } else {
+                std::path::PathBuf::from(lookup)
+            }
+        } else {
+            std::path::PathBuf::from(lookup)
+        };
+    let resolved = resolve_longest_existing_path(&candidate_path)
+        .or_else(|| {
+            // If path ended with `..` under a non-existent child, collapse lexically once and retry canonicalization.
+            let mut collapsed = std::path::PathBuf::new();
+            for comp in candidate_path.components() {
+                match comp {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        collapsed.pop();
+                    }
+                    other => collapsed.push(other.as_os_str()),
+                }
+            }
+            if collapsed.as_os_str().is_empty() {
+                None
+            } else {
+                resolve_longest_existing_path(&collapsed)
+            }
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| lookup.to_string());
+
+    let stripped = if let Some(unc) = resolved.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(unc) = resolved.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = resolved.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        resolved
+    };
+
+    let lower = stripped.replace('/', "\\").to_ascii_lowercase();
+    let (prefix, rest): (String, Vec<&str>) = if let Some(after_unc) = lower.strip_prefix(r"\\") {
+        let mut parts = after_unc.split('\\').filter(|s| !s.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(server), Some(share)) => (format!(r"\\{server}\{share}"), parts.collect()),
+            _ => (
+                r"\\".to_string(),
+                after_unc.split('\\').filter(|s| !s.is_empty()).collect(),
+            ),
+        }
+    } else if lower.len() >= 2 && lower.as_bytes()[0].is_ascii_alphabetic() && lower.as_bytes()[1] == b':' {
+        (
+            lower[..2].to_string(),
+            lower[2..].split('\\').filter(|s| !s.is_empty()).collect(),
+        )
+    } else if let Some(after_root) = lower.strip_prefix('\\') {
+        (
+            "\\".to_string(),
+            after_root.split('\\').filter(|s| !s.is_empty()).collect(),
+        )
+    } else {
+        (String::new(), lower.split('\\').filter(|s| !s.is_empty()).collect())
+    };
+
+    let mut stack: Vec<&str> = Vec::with_capacity(rest.len());
+    for seg in rest {
+        match seg {
+            "." | "" => {}
+            ".." => {
+                if !stack.is_empty() && stack.last() != Some(&"..") {
+                    stack.pop();
+                } else if prefix.is_empty() {
+                    stack.push("..");
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+
+    if prefix == "\\" {
+        if stack.is_empty() {
+            "\\".to_string()
+        } else {
+            format!("\\{}", stack.join("\\"))
+        }
+    } else if !prefix.is_empty() {
+        if stack.is_empty() {
+            prefix
+        } else {
+            format!("{prefix}\\{}", stack.join("\\"))
+        }
+    } else {
+        stack.join("\\")
+    }
+}
+
+fn path_nesting(src: &str, dst: &str) -> (bool, bool, bool) {
+    let s = canonical_or_normalized(src);
+    let d = canonical_or_normalized(dst);
     if s.is_empty() || d.is_empty() {
-        return (false, false);
+        return (false, false, false);
     }
     if s == d {
-        return (true, false);
+        return (true, false, false);
     }
-    let s_prefix = if s.ends_with('\\') { s } else { format!("{s}\\") };
-    (false, d.starts_with(&s_prefix))
+    let is_unix_child = |p: &str| p.starts_with('\\') && !p.starts_with(r"\\");
+    let dst_in_src = if s == "\\" {
+        is_unix_child(&d)
+    } else {
+        d.starts_with(&format!("{s}\\"))
+    };
+    let src_in_dst = if d == "\\" {
+        is_unix_child(&s)
+    } else {
+        s.starts_with(&format!("{d}\\"))
+    };
+    (false, dst_in_src, src_in_dst)
 }
 
 fn valid_run_hours(raw: &str) -> bool {
@@ -68,7 +218,9 @@ pub fn validate_job(job: &RobocopyJob) -> Vec<ValidationFinding> {
         });
     }
 
-    let (same, nested) = same_or_nested_path(&job.source, &job.destination);
+    let (same, dst_in_src, src_in_dst) = path_nesting(&job.source, &job.destination);
+    let destructive_names = job.destructive_switch_names();
+    let has_mir_or_purge = destructive_names.contains(&"/MIR") || destructive_names.contains(&"/PURGE");
     if same {
         findings.push(ValidationFinding {
             code: "SAME_SRC_DST".to_string(),
@@ -76,14 +228,38 @@ pub fn validate_job(job: &RobocopyJob) -> Vec<ValidationFinding> {
             message: "Source and Destination resolve to the same directory.".to_string(),
             suggestion: Some("Choose a separate destination directory.".to_string()),
         });
-    } else if nested
-        && (job.copy.subdirectories_non_empty || job.copy.subdirectories_including_empty || job.copy.mirror)
+    } else if dst_in_src
+        && (job.copy.subdirectories_non_empty || job.copy.subdirectories_including_empty || has_mir_or_purge)
     {
         findings.push(ValidationFinding {
             code: "RECURSIVE_DEST_IN_SRC".to_string(),
             severity: ValidationSeverity::Warning,
             message: "Destination is nested inside Source while recursive directory copying is enabled.".to_string(),
             suggestion: Some("Exclude the destination directory via /XD to avoid infinite recursion.".to_string()),
+        });
+    } else if src_in_dst && has_mir_or_purge {
+        findings.push(ValidationFinding {
+            code: "DESTRUCTIVE_SRC_IN_DST".to_string(),
+            severity: ValidationSeverity::Error,
+            message: "Source is nested inside Destination while /MIR or /PURGE is enabled; mirroring would delete the Source directory.".to_string(),
+            suggestion: Some("Choose a destination that is NOT an ancestor of Source, or disable /MIR / /PURGE.".to_string()),
+        });
+    }
+
+    let has_xj_or_xjd = job.selection.exclude_junctions
+        || job.selection.exclude_dir_junctions
+        || job.extra_args.iter().any(|arg| {
+            matches!(
+                arg.trim().to_ascii_uppercase().as_str(),
+                "/XJ" | "-XJ" | "/XJD" | "-XJD"
+            )
+        });
+    if has_mir_or_purge && !has_xj_or_xjd {
+        findings.push(ValidationFinding {
+            code: "MIR_WITHOUT_XJ".to_string(),
+            severity: ValidationSeverity::Warning,
+            message: "/MIR or /PURGE is enabled without /XJ or /XJD; Robocopy may traverse directory junctions/symlinks and purge target directories.".to_string(),
+            suggestion: Some("Enable /XJ (Exclude Junction Points) or /XJD to prevent cross-volume junction deletion.".to_string()),
         });
     }
 
@@ -131,7 +307,12 @@ pub fn validate_job(job: &RobocopyJob) -> Vec<ValidationFinding> {
         });
     }
 
-    if job.copy.mirror && (job.copy.move_files || job.copy.move_files_and_dirs) {
+    if (job.copy.mirror || destructive_names.contains(&"/MIR"))
+        && (job.copy.move_files
+            || job.copy.move_files_and_dirs
+            || destructive_names.contains(&"/MOV")
+            || destructive_names.contains(&"/MOVE"))
+    {
         findings.push(ValidationFinding {
             code: "MIR_WITH_MOVE".to_string(),
             severity: ValidationSeverity::Warning,
@@ -284,5 +465,144 @@ mod tests {
         assert!(codes.contains(&"LOG_MODE_WITHOUT_PATH"));
         assert!(codes.contains(&"PF_WITHOUT_RH"));
         assert!(codes.contains(&"DESTRUCTIVE_FLAGS_ACTIVE"));
+        assert!(codes.contains(&"MIR_WITHOUT_XJ"));
+
+        // Source nested inside Destination with /MIR must be an Error
+        let mut src_in_dst = RobocopyJob {
+            source: r"C:\Root\Sub".to_string(),
+            destination: r"C:\Root".to_string(),
+            ..Default::default()
+        };
+        src_in_dst.copy.mirror = true;
+        let sid_findings = validate_job(&src_in_dst);
+        assert!(
+            sid_findings
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
+
+        // Source inside Destination via .. traversal, drive root, unix root, and /PURGE in extra_args
+        let mut traversal = RobocopyJob {
+            source: r"C:\Root\Other\..\Sub".to_string(),
+            destination: r"C:\Root\".to_string(),
+            extra_args: vec!["/PURGE".to_string()],
+            ..Default::default()
+        };
+        assert!(
+            validate_job(&traversal)
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
+        traversal.selection.exclude_dir_junctions = true;
+        assert!(!validate_job(&traversal).iter().any(|f| f.code == "MIR_WITHOUT_XJ"));
+
+        let mut unix_root = RobocopyJob {
+            source: "/data/projects".to_string(),
+            destination: "/".to_string(),
+            ..Default::default()
+        };
+        unix_root.copy.mirror = true;
+        assert!(
+            validate_job(&unix_root)
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
+
+        let mut drive_root = RobocopyJob {
+            source: r"C:\Users\Data".to_string(),
+            destination: r"C:\".to_string(),
+            ..Default::default()
+        };
+        drive_root.copy.purge = true;
+        assert!(
+            validate_job(&drive_root)
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
+
+        // Non-existent relative child inside "." with /MIR must be detected as DESTRUCTIVE_SRC_IN_DST
+        let mut rel_in_cwd = RobocopyJob {
+            source: "nonexistent_relative_child_12345".to_string(),
+            destination: ".".to_string(),
+            ..Default::default()
+        };
+        rel_in_cwd.copy.mirror = true;
+        assert!(
+            validate_job(&rel_in_cwd)
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
+
+        // Quoted or trailing-slash /MIR / /PURGE smuggled in exclude_dirs must trigger DESTRUCTIVE_SRC_IN_DST + MIR_WITHOUT_XJ
+        for smuggled in ["\"/MIR\"", "/MIR/", "\"/PURGE\"", "/PURGE/"] {
+            let mut smuggled_job = RobocopyJob {
+                source: r"C:\Root\Sub".to_string(),
+                destination: r"C:\Root".to_string(),
+                ..Default::default()
+            };
+            smuggled_job.selection.exclude_dirs = vec![smuggled.to_string()];
+            let f = validate_job(&smuggled_job);
+            assert!(
+                f.iter()
+                    .any(|x| x.code == "DESTRUCTIVE_SRC_IN_DST" && x.severity == ValidationSeverity::Error),
+                "smuggled {smuggled} must trigger DESTRUCTIVE_SRC_IN_DST"
+            );
+            assert!(
+                f.iter()
+                    .any(|x| x.code == "MIR_WITHOUT_XJ" && x.severity == ValidationSeverity::Warning),
+                "smuggled {smuggled} must trigger MIR_WITHOUT_XJ"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalizes_symlinks_to_detect_same_and_src_in_dst() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let link_to_sub = tmp.path().join("link_sub");
+        symlink(&sub, &link_to_sub).unwrap();
+
+        let mut symlink_src_in_dst = RobocopyJob {
+            source: link_to_sub.display().to_string(),
+            destination: root.display().to_string(),
+            ..Default::default()
+        };
+        symlink_src_in_dst.copy.mirror = true;
+        assert!(
+            validate_job(&symlink_src_in_dst)
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
+
+        let link_to_root = tmp.path().join("link_root");
+        symlink(&root, &link_to_root).unwrap();
+        let same_via_link = RobocopyJob {
+            source: root.display().to_string(),
+            destination: link_to_root.display().to_string(),
+            ..Default::default()
+        };
+        assert!(
+            validate_job(&same_via_link)
+                .iter()
+                .any(|f| f.code == "SAME_SRC_DST" && f.severity == ValidationSeverity::Error)
+        );
+
+        // Non-existent nested child under symlinked ancestor resolves back to canonical root
+        let mut missing_child_in_link = RobocopyJob {
+            source: link_to_root.join("new_sub").display().to_string(),
+            destination: root.display().to_string(),
+            ..Default::default()
+        };
+        missing_child_in_link.copy.mirror = true;
+        assert!(
+            validate_job(&missing_child_in_link)
+                .iter()
+                .any(|f| f.code == "DESTRUCTIVE_SRC_IN_DST" && f.severity == ValidationSeverity::Error)
+        );
     }
 }

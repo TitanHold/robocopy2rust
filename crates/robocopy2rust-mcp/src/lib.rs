@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub use guap_mcp::PolicyMode;
 use robocopy2rust_core::{
     ProfileStore, RobocopyJob, ScheduleCadence, ScheduleSpec, ValidationSeverity, build_args, build_batch_script,
     build_powershell_script, build_schtasks_command, builtin_presets, decode_exit_code, find_preset,
@@ -82,8 +83,8 @@ pub fn get_tools_manifest() -> Value {
         },
         {
             "name": "robocopy2rust_profiles",
-            "description": "Manage saved persistent Robocopy job profiles (list, get, save, delete).",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+            "description": "Manage saved persistent Robocopy job profiles (list, get, save, delete). Mutating actions (save, delete) require AllowMutating policy and confirm_destructive=true.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -91,7 +92,9 @@ pub fn get_tools_manifest() -> Value {
                     "name": { "type": "string", "description": "Profile name or ID" },
                     "description": { "type": "string", "description": "Profile description for save" },
                     "job": { "type": "object", "description": "RobocopyJob JSON object for save" },
-                    "store_dir": { "type": "string", "description": "Optional custom profile storage directory" }
+                    "store_dir": { "type": "string", "description": "Optional custom profile storage directory" },
+                    "dry_run": { "type": "boolean", "description": "Preview save/delete without modifying disk" },
+                    "confirm_destructive": { "type": "boolean", "description": "Must be true for save/delete under AllowMutating policy" }
                 },
                 "required": ["action"]
             }
@@ -113,7 +116,7 @@ pub fn get_tools_manifest() -> Value {
         },
         {
             "name": "robocopy2rust_run",
-            "description": "Execute a Robocopy job on the host OS. Refuses jobs with /MIR, /PURGE, /MOVE, or /MOV unless confirm_destructive is explicitly true.",
+            "description": "Execute a Robocopy job on the host OS. Mutating tool: requires AllowMutating policy and confirm_destructive=true (or dry_run=true preview).",
             "annotations": { "readOnlyHint": false, "destructiveHint": true },
             "inputSchema": {
                 "type": "object",
@@ -123,13 +126,14 @@ pub fn get_tools_manifest() -> Value {
                     "source": { "type": "string" },
                     "destination": { "type": "string" },
                     "preset": { "type": "string" },
-                    "confirm_destructive": { "type": "boolean", "description": "Explicitly confirm destructive /MIR, /PURGE, /MOVE, or /MOV execution" }
+                    "dry_run": { "type": "boolean", "description": "Run /L list-only preview instead of live execution" },
+                    "confirm_destructive": { "type": "boolean", "description": "Explicitly confirm live/destructive execution under AllowMutating policy" }
                 }
             }
         },
         {
             "name": "robocopy2rust_report",
-            "description": "Generate an air-gapped offline HTML, JSON, or Markdown audit report from a Robocopy log file or dry-run job.",
+            "description": "Generate an air-gapped offline HTML, JSON, or Markdown audit report on disk from a Robocopy log file or dry-run job. Requires AllowMutating policy and confirm_destructive=true.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
             "inputSchema": {
                 "type": "object",
@@ -139,7 +143,9 @@ pub fn get_tools_manifest() -> Value {
                     "format": { "type": "string", "description": "html, json, markdown, or all" },
                     "job": { "type": "object", "description": "Optional job to dry-run if log_path is omitted" },
                     "source": { "type": "string" },
-                    "destination": { "type": "string" }
+                    "destination": { "type": "string" },
+                    "dry_run": { "type": "boolean", "description": "Preview report plan without writing files" },
+                    "confirm_destructive": { "type": "boolean", "description": "Must be true to write report files under AllowMutating policy" }
                 },
                 "required": ["output"]
             }
@@ -387,7 +393,56 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
+fn enforce_policy(tool_name: &str, args: &Value, policy: PolicyMode) -> Result<(), Value> {
+    let is_mutating_call = match tool_name {
+        "robocopy2rust_run" | "robocopy2rust_report" => true,
+        "robocopy2rust_profiles" => matches!(args["action"].as_str(), Some("save" | "delete")),
+        _ => false,
+    };
+    if !is_mutating_call {
+        return Ok(());
+    }
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    match policy {
+        PolicyMode::ReadOnlyOnly => Err(json!({
+            "code": -32003,
+            "message": format!("SAFETY REFUSAL: tool '{tool_name}' is mutating and blocked under ReadOnlyOnly policy")
+        })),
+        PolicyMode::DryRunOnly => {
+            if dry_run {
+                Ok(())
+            } else {
+                Err(json!({
+                    "code": -32003,
+                    "message": format!("SAFETY REFUSAL: tool '{tool_name}' requires dry_run=true under DryRunOnly policy")
+                }))
+            }
+        }
+        PolicyMode::AllowMutating => {
+            if dry_run {
+                return Ok(());
+            }
+            if args
+                .get("confirm_destructive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                Ok(())
+            } else {
+                Err(json!({
+                    "code": -32003,
+                    "message": format!("SAFETY REFUSAL: tool '{tool_name}' requires confirm_destructive=true under AllowMutating policy")
+                }))
+            }
+        }
+    }
+}
+
 pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
+    handle_jsonrpc_request_with_policy(req, PolicyMode::ReadOnlyOnly)
+}
+
+pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     debug!(method, "Received MCP JSON-RPC request");
@@ -470,7 +525,33 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
             }
             let default_obj = json!({});
             let args = raw_args.filter(|v| v.is_object()).unwrap_or(&default_obj);
-            let (text, is_err) = match call_tool(tool_name, args) {
+            if let Err(err_obj) = enforce_policy(tool_name, args, policy) {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": err_obj
+                }));
+            }
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            let mut exec_args = args.clone();
+            if dry_run && let Some(obj) = exec_args.as_object_mut() {
+                obj.remove("confirm_destructive");
+            }
+            let is_mutating_preview = dry_run
+                && (tool_name == "robocopy2rust_report"
+                    || (tool_name == "robocopy2rust_profiles"
+                        && matches!(exec_args["action"].as_str(), Some("save" | "delete"))));
+            let call_res = if is_mutating_preview {
+                Ok(json!({
+                    "dry_run": true,
+                    "tool": tool_name,
+                    "applied": false,
+                    "arguments": exec_args
+                }))
+            } else {
+                call_tool(tool_name, &exec_args)
+            };
+            let (text, is_err) = match call_res {
                 Ok(val) => (serde_json::to_string_pretty(&val).unwrap_or_default(), false),
                 Err(msg) => (msg, true),
             };
@@ -512,9 +593,14 @@ pub fn handle_line(line: &str) -> Option<Value> {
 }
 
 pub fn run_stdio_server() -> Result<(), Box<dyn std::error::Error>> {
+    run_stdio_server_with_policy(PolicyMode::ReadOnlyOnly)
+}
+
+pub fn run_stdio_server_with_policy(policy: PolicyMode) -> Result<(), Box<dyn std::error::Error>> {
     info!(
         server = SERVER_NAME,
         version = SERVER_VERSION,
+        ?policy,
         "Starting robocopy2rust MCP stdio server"
     );
     let stdin = std::io::stdin();
@@ -534,7 +620,7 @@ pub fn run_stdio_server() -> Result<(), Box<dyn std::error::Error>> {
         }
         match serde_json::from_str::<Value>(trimmed) {
             Ok(req) => {
-                if let Some(resp) = handle_jsonrpc_request(&req) {
+                if let Some(resp) = handle_jsonrpc_request_with_policy(&req, policy) {
                     let out = serde_json::to_string(&resp)?;
                     writeln!(stdout, "{out}")?;
                     stdout.flush()?;
@@ -625,23 +711,198 @@ mod tests {
 
     #[test]
     fn mcp_blocks_destructive_run_without_explicit_confirmation() {
-        let resp = handle_jsonrpc_request(&json!({
+        // Default ReadOnlyOnly blocks robocopy2rust_run, report, and profiles save/delete with -32003
+        let ro_resp = handle_jsonrpc_request(&json!({
             "jsonrpc": "2.0",
-            "id": 3,
+            "id": 30,
             "method": "tools/call",
             "params": {
                 "name": "robocopy2rust_run",
                 "arguments": {
                     "preset": "exact-mirror",
                     "source": "C:\\Src",
-                    "destination": "D:\\Dst"
+                    "destination": "D:\\Dst",
+                    "confirm_destructive": true
                 }
             }
         }))
         .unwrap();
-        assert_eq!(resp["result"]["isError"], true);
-        let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(ro_resp["error"]["code"], json!(-32003));
+
+        let ro_save = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "robocopy2rust_profiles",
+                "arguments": { "action": "save", "name": "test" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(ro_save["error"]["code"], json!(-32003));
+
+        let ro_report = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tools/call",
+            "params": {
+                "name": "robocopy2rust_report",
+                "arguments": { "output": "report.html" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(ro_report["error"]["code"], json!(-32003));
+
+        // AllowMutating without confirm_destructive also blocks with -32003
+        let resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "preset": "exact-mirror",
+                        "source": "C:\\Src",
+                        "destination": "D:\\Dst"
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(resp["error"]["code"], json!(-32003));
+        let msg = resp["error"]["message"].as_str().unwrap();
         assert!(msg.contains("confirm_destructive=true"));
+    }
+
+    #[test]
+    fn mcp_policy_modes_dry_run_and_validation_work_end_to_end() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let profile_dir = tmp.path().join("profiles");
+        let report_html = tmp.path().join("audit.html");
+
+        // ReadOnlyOnly blocks profiles delete, report, and run even when dry_run=true
+        for (id, tool, args) in [
+            (
+                40,
+                "robocopy2rust_profiles",
+                json!({ "action": "delete", "name": "p1", "store_dir": profile_dir.display().to_string(), "confirm_destructive": true }),
+            ),
+            (
+                41,
+                "robocopy2rust_report",
+                json!({ "output": report_html.display().to_string(), "dry_run": true }),
+            ),
+            (
+                42,
+                "robocopy2rust_run",
+                json!({ "source": "C:\\Src", "destination": "D:\\Dst", "dry_run": true }),
+            ),
+        ] {
+            let resp = handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }))
+            .unwrap();
+            assert_eq!(resp["error"]["code"], json!(-32003));
+        }
+
+        // ReadOnlyOnly allows profiles list
+        let list_resp = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 43,
+            "method": "tools/call",
+            "params": {
+                "name": "robocopy2rust_profiles",
+                "arguments": { "action": "list", "store_dir": profile_dir.display().to_string() }
+            }
+        }))
+        .unwrap();
+        assert_eq!(list_resp["result"]["isError"], false);
+
+        // DryRunOnly blocks non-dry-run report with -32003, allows dry_run=true without touching disk
+        let dry_denied = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 44,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": { "output": report_html.display().to_string() }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_denied["error"]["code"], json!(-32003));
+
+        let dry_ok = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 45,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "preview_job",
+                        "store_dir": profile_dir.display().to_string(),
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(dry_ok["result"]["isError"], false);
+        assert!(!profile_dir.exists(), "dry_run save must not write to disk");
+
+        // AllowMutating + confirm_destructive=true allows profiles save + delete
+        let save_ok = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 46,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "real_job",
+                        "store_dir": profile_dir.display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(save_ok["result"]["isError"], false);
+
+        // AllowMutating + confirm_destructive=true still refuses src-inside-dst with /MIR validation Error
+        let nested_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 47,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "preset": "exact-mirror",
+                        "source": "C:\\Root\\Sub",
+                        "destination": "C:\\Root",
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(nested_err["result"]["isError"], true);
+        let err_txt = nested_err["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(err_txt.contains("DESTRUCTIVE_SRC_IN_DST"), "got: {err_txt}");
     }
 
     #[cfg(windows)]

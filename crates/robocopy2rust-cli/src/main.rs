@@ -91,6 +91,10 @@ pub struct McpArgs {
     /// Print available MCP tools in JSON Schema format and exit
     #[arg(long)]
     pub tools: bool,
+
+    /// Permit mutating MCP tools (run, report, profiles save/delete; still requires confirm_destructive=true per call)
+    #[arg(long)]
+    pub allow_mutating: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -725,7 +729,12 @@ fn run_cli(cli: Cli) -> Result<i32> {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
                 return Ok(0);
             }
-            robocopy2rust_mcp::run_stdio_server().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let policy = if args.allow_mutating {
+                robocopy2rust_mcp::PolicyMode::AllowMutating
+            } else {
+                robocopy2rust_mcp::PolicyMode::ReadOnlyOnly
+            };
+            robocopy2rust_mcp::run_stdio_server_with_policy(policy).map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(0)
         }
         Commands::Gui(g) => {
@@ -824,5 +833,20 @@ mod tests {
         let err = run_cli(cli).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("--yes"), "expected --yes refusal prompt, got: {msg}");
+    }
+
+    #[test]
+    fn cli_parses_mcp_allow_mutating_flag() {
+        let default_mcp = Cli::try_parse_from(["robocopy2rust", "mcp"]).unwrap();
+        match default_mcp.command {
+            Some(Commands::Mcp(m)) => assert!(!m.allow_mutating),
+            other => panic!("Unexpected command: {other:?}"),
+        }
+
+        let mutating_mcp = Cli::try_parse_from(["robocopy2rust", "mcp", "--allow-mutating"]).unwrap();
+        match mutating_mcp.command {
+            Some(Commands::Mcp(m)) => assert!(m.allow_mutating),
+            other => panic!("Unexpected command: {other:?}"),
+        }
     }
 }
