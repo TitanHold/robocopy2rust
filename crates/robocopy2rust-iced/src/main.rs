@@ -6,7 +6,10 @@ mod message;
 mod views;
 
 use app::App;
+use guap_gui_iced::run_iced_cockpit;
+use guap_table::GuapShellMode;
 use robocopy2rust_core::init_logging;
+use robocopy2rust_report::RobocopyWorkbenchHost;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -15,6 +18,7 @@ pub struct LaunchArgs {
     pub dest: Option<String>,
     pub rcj: Option<PathBuf>,
     pub profile: Option<String>,
+    pub cockpit: bool,
 }
 
 pub fn parse_launch_args_from<I>(args: I) -> LaunchArgs
@@ -45,9 +49,10 @@ where
                     out.profile = Some(p);
                 }
             }
+            "--cockpit" => out.cockpit = true,
             "--help" | "-h" => {
                 println!(
-                    "robocopy2rust-iced [--source DIR] [--dest DIR] [--rcj FILE] [--profile NAME]\n\
+                    "robocopy2rust-iced [--source DIR] [--dest DIR] [--rcj FILE] [--profile NAME] [--cockpit]\n\
                      Launch the cross-platform Iced desktop console for robocopy2rust (Linux, macOS, Windows)."
                 );
                 std::process::exit(0);
@@ -70,6 +75,13 @@ const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_32x32.rgba");
 fn main() -> iced::Result {
     let _ = init_logging("warn", None);
     let launch = parse_launch_args_from(std::env::args().skip(1));
+    if launch.cockpit {
+        return run_iced_cockpit(
+            RobocopyWorkbenchHost::default(),
+            GuapShellMode::StandaloneSuite,
+            "robocopy2rust — Robocopy Dual-GUI & Audit Suite",
+        );
+    }
     let icon = iced::window::icon::from_rgba(APP_ICON_RGBA.to_vec(), 32, 32).ok();
 
     iced::application(move || App::new(launch.clone()), App::update, App::view)
@@ -83,4 +95,32 @@ fn main() -> iced::Result {
             ..Default::default()
         })
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guap_gui_iced::IcedCockpitApp;
+    use guap_table::UiPolicyPosture;
+
+    #[test]
+    fn parses_launch_args_with_cockpit_flag() {
+        let parsed = parse_launch_args_from(
+            ["--source", "C:\\src", "--dest", "D:\\dst", "--cockpit"]
+                .into_iter()
+                .map(str::to_string),
+        );
+        assert!(parsed.cockpit);
+        assert_eq!(parsed.source.as_deref(), Some("C:\\src"));
+        assert_eq!(parsed.dest.as_deref(), Some("D:\\dst"));
+    }
+
+    #[test]
+    fn standalone_cockpit_initializes_robocopy_host_with_dry_run_posture() {
+        let app = IcedCockpitApp::new(RobocopyWorkbenchHost::default(), GuapShellMode::StandaloneSuite);
+        assert!(!app.state().ai_drawer_open);
+        assert_eq!(app.state().selected_suite, "robocopy2rust");
+        assert_eq!(app.state().selected_tool, "robocopy2rust.diagnostics");
+        assert_eq!(app.state().effective_policy(), UiPolicyPosture::DryRunOnly);
+    }
 }

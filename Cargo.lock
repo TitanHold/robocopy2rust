@@ -1264,6 +1264,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "guap-gui-iced"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "guap-export",
+ "guap-table",
+ "iced",
+ "regex",
+ "rfd",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "guap-mcp"
 version = "0.1.0"
 dependencies = [
@@ -2771,6 +2785,8 @@ dependencies = [
  "anyhow",
  "arboard",
  "chrono",
+ "guap-gui-iced",
+ "guap-table",
  "iced",
  "rfd",
  "robocopy2rust-core",
