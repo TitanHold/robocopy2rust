@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+pub mod cockpit;
 pub mod html;
 pub mod json;
 pub mod markdown;
+
+pub use cockpit::RobocopyWorkbenchHost;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
