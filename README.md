@@ -111,17 +111,22 @@ robocopy2rust mcp
 
 ## Model Context Protocol (`robocopy2rust-mcp`)
 
-Add `mcp.json` to your MCP-compatible client (`command: "robocopy2rust"`, `args: ["mcp"]`) to expose 9 structured tools:
+Add `mcp.json` to your MCP-compatible client (`command: "robocopy2rust"`, `args: ["mcp"]`) to expose 9 structured tools (`6` read-only + `3` mutating; exact tool count unchanged) and advertise `capabilities.experimental.guapRollback = true`:
 
 1. `robocopy2rust_environment` — Host OS & `robocopy.exe` probe
 2. `robocopy2rust_presets` — Built-in templates
-3. `robocopy2rust_build_command` — Validated command, `.rcj`, `.bat`, `.ps1`, and `schtasks` generator
+3. `robocopy2rust_build_command` — Validated command (including `command`, `days`, `file_specs`, `dry_run`), `.rcj`, `.bat`, `.ps1`, and `schtasks` generator
 4. `robocopy2rust_parse_command` — Command-line / `.rcj` parser + validation diagnostics
 5. `robocopy2rust_decode_exit_code` — Bitmask `0–16` decoder
-6. `robocopy2rust_profiles` — Persistent profile CRUD (`list`, `get`, `save`, `delete`)
-7. `robocopy2rust_dry_run` — Safe non-destructive `/L` simulation
-8. `robocopy2rust_run` — Live execution with strict `confirm_destructive: true` refusal guard for `/MIR`, `/PURGE`, `/MOVE`, and `/MOV`
-9. `robocopy2rust_report` — Offline HTML / JSON / Markdown audit generator
+6. `robocopy2rust_profiles` — Persistent profile CRUD (`list`, `get`, `save`, `delete`) with `RollbackSnapshot` emission
+7. `robocopy2rust_dry_run` — Safe non-destructive `/L` simulation (accepts `job`, `command`, `preset`, `source`, `destination`, `file_specs`, `dry_run`)
+8. `robocopy2rust_run` — Live execution with strict `-32003` policy enforcement (`ReadOnlyOnly` default / `DryRunOnly` / `AllowMutating` + `confirm_destructive: true`) and explicit `RollbackSnapshot::non_restorable` emission
+9. `robocopy2rust_report` — Offline HTML / JSON / Markdown audit generator (accepts `log_path` or `job`/`command`/`preset`/`source`/`destination`/`file_specs`) with `RollbackSnapshot` emission
+
+### Pre-Execution Validation & `guap/rollback`
+
+- **Policy-First Schema Validation:** `tools/call` enforces `PolicyGate` (`-32003` `SAFETY REFUSAL`) **before** `guap_mcp::validate_against_schema` (`-32602` `Invalid params`).
+- **Compensating Rollback (`guap/rollback`):** Reversible mutations (`robocopy2rust_profiles` `save`/`delete` and `robocopy2rust_report` single-file or `all` bundle outputs up to `4 MiB` inline prior-file backup) emit a `RollbackSnapshot` restored by `guap/rollback` (with `dry_run` preview and policy gating). Inherently irreversible `robocopy2rust_run` transfers emit `RollbackSnapshot::non_restorable` (`restorable: false`), which `guap/rollback` rejects with `-32602`.
 
 ---
 
