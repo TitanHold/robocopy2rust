@@ -1039,6 +1039,11 @@ fn dispatch_rollback(params: &Value, gate: &PolicyGate) -> Result<Value, JsonRpc
             "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly/forensic_lock policy",
         ));
     }
+    if gate.mode() == PolicyMode::DryRunOnly && params.get("dry_run").and_then(Value::as_bool) != Some(true) {
+        return Err(JsonRpcError::policy_denied(
+            "SAFETY REFUSAL: guap/rollback requires dry_run=true under DryRunOnly policy",
+        ));
+    }
     let Some(params_obj) = params.as_object() else {
         return Err(JsonRpcError::invalid_params("guap/rollback requires a 'params' object"));
     };
@@ -1927,13 +1932,25 @@ mod tests {
         .unwrap();
         assert_eq!(lock_denied["error"]["code"], json!(-32003));
 
-        // 2. DryRunOnly: missing snapshot -> -32602; non-restorable -> -32602; live -> -32003; dry_run -> ok
-        let missing_snap = handle_jsonrpc_request_with_policy(
+        // 2. DryRunOnly: missing dry_run=true -> -32003; missing snapshot with dry_run=true -> -32602; non-restorable -> -32602; live -> -32003; dry_run -> ok
+        let missing_dry_run = handle_jsonrpc_request_with_policy(
             &json!({
                 "jsonrpc": "2.0",
                 "id": 302,
                 "method": "guap/rollback",
                 "params": {}
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(missing_dry_run["error"]["code"], json!(-32003));
+
+        let missing_snap = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 302,
+                "method": "guap/rollback",
+                "params": { "dry_run": true }
             }),
             PolicyMode::DryRunOnly,
         )

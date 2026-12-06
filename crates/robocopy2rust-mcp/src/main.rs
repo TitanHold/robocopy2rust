@@ -55,13 +55,7 @@ fn main() {
         process::exit(2);
     }
 
-    let policy = if allow_mutating {
-        PolicyMode::AllowMutating
-    } else if dry_run_only {
-        PolicyMode::DryRunOnly
-    } else {
-        PolicyMode::ReadOnlyOnly
-    };
+    let policy = PolicyMode::from_flags(allow_mutating, dry_run_only);
     let _ = robocopy2rust_core::logging::init_logging(&log_level, None);
     if let Err(e) = run_stdio_server_with_policy(policy) {
         eprintln!("robocopy2rust-mcp fatal error: {e}");
