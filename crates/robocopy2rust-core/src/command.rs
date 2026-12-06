@@ -695,17 +695,31 @@ pub fn is_valid_schtasks_days(raw: &str) -> bool {
     normalize_schtasks_days(raw).is_some()
 }
 
-/// Validated `schtasks /Create ...` builder returning an error on invalid `start_time` or `days`.
+/// Validates a Windows Task Scheduler `/TN` task name.
+pub fn is_valid_schtasks_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 || trimmed.contains("..") {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '\\' | ' '))
+}
+
+/// Validated `schtasks /Create ...` builder returning an error on invalid `task_name`, `start_time`, or `days`.
 pub fn try_build_schtasks_command(
     task_name: &str,
     task_run_target: &str,
     schedule: &ScheduleSpec,
 ) -> Result<String, String> {
-    let clean_name = sanitize_single_line(if task_name.trim().is_empty() {
-        "Robocopy2Rust_Job"
-    } else {
-        task_name.trim()
-    });
+    let trimmed_name = task_name.trim();
+    if !is_valid_schtasks_name(trimmed_name) {
+        return Err(format!(
+            "Invalid task_name '{}': expected 1..=200 chars in [A-Za-z0-9_.\\-\\\\ ] without '..'",
+            trimmed_name
+        ));
+    }
+    let clean_name = trimmed_name;
     let clean_target = sanitize_single_line(task_run_target.trim());
     let start_time = schedule.start_time.trim();
     if matches!(
@@ -740,7 +754,7 @@ pub fn try_build_schtasks_command(
         "schtasks".to_string(),
         "/Create".to_string(),
         "/TN".to_string(),
-        quote_windows_arg(&clean_name),
+        quote_windows_arg(clean_name),
         "/TR".to_string(),
         quote_windows_arg(&clean_target),
         "/SC".to_string(),
@@ -785,6 +799,11 @@ pub fn try_build_schtasks_command(
 /// Builds a `schtasks /Create ...` command line to register the job or wrapper script with Windows Task Scheduler.
 /// Invalid `start_time` or `days` inputs are omitted rather than emitted unsafely.
 pub fn build_schtasks_command(task_name: &str, task_run_target: &str, schedule: &ScheduleSpec) -> String {
+    let safe_name = if is_valid_schtasks_name(task_name) {
+        task_name.trim()
+    } else {
+        "Robocopy2Rust_Job"
+    };
     let sanitized = ScheduleSpec {
         cadence: schedule.cadence,
         start_time: if is_valid_schtasks_time(&schedule.start_time) {
@@ -795,7 +814,7 @@ pub fn build_schtasks_command(task_name: &str, task_run_target: &str, schedule: 
         days: schedule.days.as_deref().and_then(normalize_schtasks_days),
         run_highest: schedule.run_highest,
     };
-    try_build_schtasks_command(task_name, task_run_target, &sanitized).unwrap_or_default()
+    try_build_schtasks_command(safe_name, task_run_target, &sanitized).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -916,5 +935,33 @@ mod tests {
         let ok_cmd = try_build_schtasks_command("Nightly", "robocopy C:\\A D:\\B", &good_weekly).unwrap();
         assert!(ok_cmd.contains(r#"/D "MON,WED,FRI""#), "got: {ok_cmd}");
         assert!(ok_cmd.contains("/ST 03:30"), "got: {ok_cmd}");
+    }
+
+    #[test]
+    fn validates_schtasks_task_name() {
+        assert!(is_valid_schtasks_name("Robocopy2Rust_Job"));
+        assert!(is_valid_schtasks_name(r"\Backups\Nightly Sync-1.0"));
+        assert!(!is_valid_schtasks_name(""));
+        assert!(!is_valid_schtasks_name("   "));
+        assert!(!is_valid_schtasks_name(&"a".repeat(201)));
+        assert!(is_valid_schtasks_name(&"a".repeat(200)));
+        assert!(!is_valid_schtasks_name(r"..\Escape"));
+        assert!(!is_valid_schtasks_name("Job & calc.exe"));
+        assert!(!is_valid_schtasks_name(r#"Job"Quote"#));
+        assert!(!is_valid_schtasks_name("Job|whoami"));
+        assert!(!is_valid_schtasks_name("Job\necho hi"));
+
+        let spec = ScheduleSpec::default();
+        assert!(try_build_schtasks_command("", "robocopy C:\\A D:\\B", &spec).is_err());
+        assert!(try_build_schtasks_command(r"..\Bad", "robocopy C:\\A D:\\B", &spec).is_err());
+        assert!(try_build_schtasks_command("Bad & calc", "robocopy C:\\A D:\\B", &spec).is_err());
+        assert!(try_build_schtasks_command(&"x".repeat(201), "robocopy C:\\A D:\\B", &spec).is_err());
+
+        let valid = try_build_schtasks_command(r"\Robocopy\Nightly Sync-1.0", "robocopy C:\\A D:\\B", &spec).unwrap();
+        assert!(valid.contains(r#"/TN "\Robocopy\Nightly Sync-1.0""#), "got: {valid}");
+
+        let fallback = build_schtasks_command("Bad & calc", "robocopy C:\\A D:\\B", &spec);
+        assert!(fallback.contains("/TN Robocopy2Rust_Job"), "got: {fallback}");
+        assert!(!fallback.contains("calc"));
     }
 }

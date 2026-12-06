@@ -737,13 +737,7 @@ fn run_cli(cli: Cli) -> Result<i32> {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
                 return Ok(0);
             }
-            let policy = if args.allow_mutating {
-                robocopy2rust_mcp::PolicyMode::AllowMutating
-            } else if args.dry_run_only {
-                robocopy2rust_mcp::PolicyMode::DryRunOnly
-            } else {
-                robocopy2rust_mcp::PolicyMode::ReadOnlyOnly
-            };
+            let policy = resolve_mcp_policy(&args);
             robocopy2rust_mcp::run_stdio_server_with_policy(policy).map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(0)
         }
@@ -752,6 +746,10 @@ fn run_cli(cli: Cli) -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+fn resolve_mcp_policy(args: &McpArgs) -> robocopy2rust_mcp::PolicyMode {
+    robocopy2rust_mcp::PolicyMode::from_flags(args.allow_mutating, args.dry_run_only)
 }
 
 #[cfg(test)]
@@ -877,6 +875,42 @@ mod tests {
         assert!(
             Cli::try_parse_from(["robocopy2rust", "mcp", "--dry-run-only", "--allow-mutating"]).is_err(),
             "--dry-run-only and --allow-mutating must conflict"
+        );
+    }
+
+    #[test]
+    fn resolve_mcp_policy_prefers_dry_run_over_allow_mutating() {
+        assert_eq!(
+            resolve_mcp_policy(&McpArgs {
+                tools: false,
+                dry_run_only: false,
+                allow_mutating: false,
+            }),
+            robocopy2rust_mcp::PolicyMode::ReadOnlyOnly
+        );
+        assert_eq!(
+            resolve_mcp_policy(&McpArgs {
+                tools: false,
+                dry_run_only: false,
+                allow_mutating: true,
+            }),
+            robocopy2rust_mcp::PolicyMode::AllowMutating
+        );
+        assert_eq!(
+            resolve_mcp_policy(&McpArgs {
+                tools: false,
+                dry_run_only: true,
+                allow_mutating: false,
+            }),
+            robocopy2rust_mcp::PolicyMode::DryRunOnly
+        );
+        assert_eq!(
+            resolve_mcp_policy(&McpArgs {
+                tools: false,
+                dry_run_only: true,
+                allow_mutating: true,
+            }),
+            robocopy2rust_mcp::PolicyMode::DryRunOnly
         );
     }
 }

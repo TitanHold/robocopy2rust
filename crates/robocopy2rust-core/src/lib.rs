@@ -13,8 +13,8 @@ pub mod validation;
 
 pub use command::{
     ScheduleCadence, ScheduleSpec, build_args, build_batch_script, build_powershell_script, build_schtasks_command,
-    format_command_line, is_valid_schtasks_days, is_valid_schtasks_time, normalize_robocopy_path, quote_windows_arg,
-    try_build_schtasks_command,
+    format_command_line, is_valid_schtasks_days, is_valid_schtasks_name, is_valid_schtasks_time,
+    normalize_robocopy_path, quote_windows_arg, try_build_schtasks_command,
 };
 pub use exit_code::{ExitCodeInfo, ExitCodeSeverity, decode_exit_code};
 pub use format::{encode_hex_lower, format_bytes, format_duration, parse_robocopy_size_token};
