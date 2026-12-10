@@ -154,7 +154,7 @@ Unlike traditional tools where `1` means failure, Robocopy returns a **bitmask**
 Requires Rust `1.89+` (2024 edition).
 
 ```powershell
-git clone https://github.com/adpaolucci/robocopy2rust.git
+git clone https://github.com/TitanHold/robocopy2rust.git
 cd robocopy2rust
 cargo test --workspace
 cargo build --workspace --release
