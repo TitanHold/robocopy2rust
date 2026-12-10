@@ -6,17 +6,17 @@ class Robocopy2rust < Formula
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/adpaolucci/robocopy2rust/releases/download/v0.1.0/robocopy2rust-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/TitanHold/robocopy2rust/releases/download/v0.1.0/robocopy2rust-aarch64-apple-darwin.tar.gz"
       sha256 "b0505479aac88c546f0b2b74d2f75e209fbe7734c18204d843c96214b823c17c"
     else
-      url "https://github.com/adpaolucci/robocopy2rust/releases/download/v0.1.0/robocopy2rust-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/TitanHold/robocopy2rust/releases/download/v0.1.0/robocopy2rust-x86_64-apple-darwin.tar.gz"
       sha256 "11a236c782668459f62e9f2a6b21e0acab4b92e8926cbf201212c496acd2eef0"
     end
   end
 
   on_linux do
     if Hardware::CPU.intel?
-      url "https://github.com/adpaolucci/robocopy2rust/releases/download/v0.1.0/robocopy2rust-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/TitanHold/robocopy2rust/releases/download/v0.1.0/robocopy2rust-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "3db503180dc1b50cc7544986303a24c56a9e3398f06a9b70c6f4c3bc195f1718"
     end
   end

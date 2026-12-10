@@ -2,7 +2,7 @@
   "name": "Robocopy2Rust Management Console",
   "version": "0.1.0",
   "description": "100% pure-Rust native Win32 (WinSafe) & cross-platform Iced GUI wrapper, job orchestrator, CLI, and MCP server for Microsoft Robocopy.",
-  "repository": "https://github.com/adpaolucci/robocopy2rust",
+  "repository": "https://github.com/TitanHold/robocopy2rust",
   "homepage": "https://guap.ca/robocopy2rust/",
   "license": "Apache-2.0",
   "binaries": [

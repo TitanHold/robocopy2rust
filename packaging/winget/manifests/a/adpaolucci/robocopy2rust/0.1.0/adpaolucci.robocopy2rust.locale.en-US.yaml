@@ -5,11 +5,11 @@ PackageVersion: 0.1.0
 PackageLocale: en-US
 Publisher: adpaolucci
 PublisherUrl: https://github.com/adpaolucci
-PublisherSupportUrl: https://github.com/adpaolucci/robocopy2rust/issues
+PublisherSupportUrl: https://github.com/TitanHold/robocopy2rust/issues
 PackageName: Robocopy2Rust
 PackageUrl: https://guap.ca/robocopy2rust/
 License: Apache-2.0
-LicenseUrl: https://github.com/adpaolucci/robocopy2rust/blob/main/LICENSE
+LicenseUrl: https://github.com/TitanHold/robocopy2rust/blob/main/LICENSE
 Copyright: Copyright (c) 2026 adpaolucci
 ShortDescription: 100% pure-Rust native Win32 (WinSafe) and Iced GUI wrapper, CLI, and MCP server for Microsoft Robocopy.
 Description: >-
@@ -26,9 +26,9 @@ Tags:
   - cli
   - gui
   - mcp
-ReleaseNotesUrl: https://github.com/adpaolucci/robocopy2rust/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/TitanHold/robocopy2rust/releases/tag/v0.1.0
 Documentations:
   - DocumentLabel: Project Wiki
-    DocumentUrl: https://github.com/adpaolucci/robocopy2rust/wiki
+    DocumentUrl: https://github.com/TitanHold/robocopy2rust/wiki
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0
