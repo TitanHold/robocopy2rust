@@ -2,6 +2,7 @@ name: Feature Request
 description: Suggest a new Robocopy switch, preset, UI enhancement, or MCP capability
 title: "[Feature]: "
 labels: ["enhancement"]
+assignees: ["adpaolucci"]
 body:
   - type: textarea
     id: summary
