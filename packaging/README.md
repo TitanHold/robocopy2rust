@@ -20,10 +20,10 @@ Installed portable command aliases: `robocopy2rust`, `robocopy2rust-win32`, `rob
 
 ## 2. Homebrew (`macOS` & `Linux`)
 
-Copy `packaging/homebrew/robocopy2rust.rb` into `Formula/robocopy2rust.rb` of a tap repository (e.g., `adpaolucci/homebrew-tap`):
+Copy `packaging/homebrew/robocopy2rust.rb` into `Formula/robocopy2rust.rb` of a tap repository (e.g., `TitanHold/homebrew-tap`):
 
 ```bash
-brew install adpaolucci/tap/robocopy2rust
+brew install TitanHold/tap/robocopy2rust
 # Or test locally directly from file:
 brew install --formula ./packaging/homebrew/robocopy2rust.rb
 brew test robocopy2rust
