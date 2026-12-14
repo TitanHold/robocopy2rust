@@ -1,16 +1,16 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
-PackageIdentifier: adpaolucci.robocopy2rust
+PackageIdentifier: TitanHold.robocopy2rust
 PackageVersion: 0.1.0
 PackageLocale: en-US
-Publisher: adpaolucci
+Publisher: TitanHold
 PublisherUrl: https://github.com/TitanHold
 PublisherSupportUrl: https://github.com/TitanHold/robocopy2rust/issues
 PackageName: Robocopy2Rust
 PackageUrl: https://guap.ca/robocopy2rust/
 License: Apache-2.0
 LicenseUrl: https://github.com/TitanHold/robocopy2rust/blob/main/LICENSE
-Copyright: Copyright (c) 2026 adpaolucci
+Copyright: Copyright (c) 2026 TitanHold
 ShortDescription: 100% pure-Rust native Win32 (WinSafe) and Iced GUI wrapper, CLI, and MCP server for Microsoft Robocopy.
 Description: >-
   robocopy2rust is a pure-Rust suite wrapping Microsoft Robocopy with a native zero-GPU Win32 desktop console

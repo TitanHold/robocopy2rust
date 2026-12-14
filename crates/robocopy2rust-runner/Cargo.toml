@@ -12,6 +12,9 @@ categories.workspace = true
 publish = false
 description = "Cross-platform Robocopy process executor, real-time output/progress parser, and environment probe for robocopy2rust"
 
+[lints]
+workspace = true
+
 [dependencies]
 robocopy2rust-core.workspace = true
 anyhow.workspace = true

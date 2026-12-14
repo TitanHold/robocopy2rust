@@ -89,19 +89,7 @@ pub fn parse_rcj(bytes: &[u8]) -> Result<(RobocopyJob, Vec<String>)> {
         }
 
         let upper = cleaned.to_ascii_uppercase();
-        if upper == "/IF" || upper == "-IF" {
-            section = RcjSection::If;
-            continue;
-        }
-        if upper == "/XF" || upper == "-XF" {
-            section = RcjSection::Xf;
-            continue;
-        }
-        if upper == "/XD" || upper == "-XD" {
-            section = RcjSection::Xd;
-            continue;
-        }
-
+        // Handle whole-line /SD: and /DD: first because Windows /SAVE writes unquoted paths with spaces.
         if upper.starts_with("/SD:") || upper.starts_with("-SD:") {
             section = RcjSection::None;
             job.source = unquote_rcj_value(&cleaned[4..]);
@@ -113,36 +101,47 @@ pub fn parse_rcj(bytes: &[u8]) -> Result<(RobocopyJob, Vec<String>)> {
             continue;
         }
 
-        if looks_like_robocopy_switch(&cleaned) {
-            section = RcjSection::None;
-            apply_switch(&cleaned, &mut job, &mut warnings);
-            continue;
-        }
+        for tok in tokenize_windows_cmdline(&cleaned) {
+            let tok_trimmed = tok.trim();
+            if tok_trimmed.is_empty() {
+                continue;
+            }
+            let tok_upper = tok_trimmed.to_ascii_uppercase();
+            if tok_upper == "/IF" || tok_upper == "-IF" {
+                section = RcjSection::If;
+                continue;
+            }
+            if tok_upper == "/XF" || tok_upper == "-XF" {
+                section = RcjSection::Xf;
+                continue;
+            }
+            if tok_upper == "/XD" || tok_upper == "-XD" {
+                section = RcjSection::Xd;
+                continue;
+            }
+            if tok_upper.starts_with("/SD:") || tok_upper.starts_with("-SD:") {
+                section = RcjSection::None;
+                job.source = unquote_rcj_value(&tok_trimmed[4..]);
+                continue;
+            }
+            if tok_upper.starts_with("/DD:") || tok_upper.starts_with("-DD:") {
+                section = RcjSection::None;
+                job.destination = unquote_rcj_value(&tok_trimmed[4..]);
+                continue;
+            }
+            if looks_like_robocopy_switch(tok_trimmed) {
+                section = RcjSection::None;
+                apply_switch(tok_trimmed, &mut job, &mut warnings);
+                continue;
+            }
 
-        match section {
-            RcjSection::If => {
-                for tok in tokenize_windows_cmdline(&cleaned) {
-                    if !tok.trim().is_empty() {
-                        job.file_specs.push(tok);
-                    }
+            match section {
+                RcjSection::If => job.file_specs.push(tok),
+                RcjSection::Xf => job.selection.exclude_files.push(tok),
+                RcjSection::Xd => job.selection.exclude_dirs.push(tok),
+                RcjSection::None => {
+                    warnings.push(format!("Unexpected .rcj token outside section: '{tok}'"));
                 }
-            }
-            RcjSection::Xf => {
-                for tok in tokenize_windows_cmdline(&cleaned) {
-                    if !tok.trim().is_empty() {
-                        job.selection.exclude_files.push(tok);
-                    }
-                }
-            }
-            RcjSection::Xd => {
-                for tok in tokenize_windows_cmdline(&cleaned) {
-                    if !tok.trim().is_empty() {
-                        job.selection.exclude_dirs.push(tok);
-                    }
-                }
-            }
-            RcjSection::None => {
-                warnings.push(format!("Unexpected .rcj token outside section: '{cleaned}'"));
             }
         }
     }
@@ -335,5 +334,27 @@ mod tests {
         assert!(dash_parsed.copy.mirror);
         assert_eq!(dash_parsed.logging.log_path.as_deref(), Some(r"C:\evil.log"));
         assert_eq!(dash_parsed.selection.exclude_files, vec!["*.tmp"]);
+    }
+
+    #[test]
+    fn rcj_parses_multi_switch_lines_and_unquoted_spaced_sd_dd() {
+        let rcj = concat!(
+            "/SD:C:\\Program Files\\My Src\r\n",
+            "/DD:D:\\My Backup Folder\r\n",
+            "/E /MIR\r\n",
+            "/E -PURGE\r\n",
+            "\"/MOVE\"\r\n",
+            "/IF *.rs \"two words.txt\" /XF *.pdb /E\r\n",
+        );
+        let (parsed, warnings) = parse_rcj(rcj.as_bytes()).unwrap();
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+        assert_eq!(parsed.source, r"C:\Program Files\My Src");
+        assert_eq!(parsed.destination, r"D:\My Backup Folder");
+        assert!(parsed.copy.subdirectories_including_empty);
+        assert!(parsed.copy.mirror);
+        assert!(parsed.copy.purge);
+        assert!(parsed.copy.move_files_and_dirs);
+        assert_eq!(parsed.file_specs, vec!["*.rs", "two words.txt"]);
+        assert_eq!(parsed.selection.exclude_files, vec!["*.pdb"]);
     }
 }

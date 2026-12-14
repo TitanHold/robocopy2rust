@@ -12,6 +12,9 @@ categories.workspace = true
 publish = false
 description = "Model Context Protocol (MCP) JSON-RPC 2.0 stdio server for robocopy2rust"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "robocopy2rust-mcp"
 path = "src/main.rs"

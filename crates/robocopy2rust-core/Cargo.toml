@@ -12,6 +12,9 @@ categories.workspace = true
 publish = false
 description = "Core job schema, Windows quoting & command builder, bidirectional CLI/.rcj parser, validator, exit-code bitmask decoder, presets, and profile store for robocopy2rust"
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
