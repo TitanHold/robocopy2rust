@@ -12,6 +12,9 @@ categories.workspace = true
 publish = false
 description = "Cross-platform pure-Rust Iced 0.14 desktop management console for Microsoft Robocopy (Linux, macOS, and Windows)"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "robocopy2rust-iced"
 path = "src/main.rs"

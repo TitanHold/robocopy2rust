@@ -268,7 +268,7 @@ pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
 
     let dry_run = options_line
         .split_whitespace()
-        .any(|tok| tok.eq_ignore_ascii_case("/L"));
+        .any(|tok| tok.eq_ignore_ascii_case("/L") || tok.eq_ignore_ascii_case("-L"));
 
     // Derive Robocopy-equivalent exit bitmask from summary counters
     let mut code = 0i32;
@@ -466,5 +466,18 @@ mod tests {
         assert_eq!(parsed.log_lines_truncated, 50);
         assert_eq!(parsed.file_actions.len(), MAX_CAPTURED_FILE_ACTIONS);
         assert_eq!(parsed.file_actions_truncated, 50);
+    }
+
+    #[test]
+    fn detects_dash_l_dry_run_option_in_imported_log() {
+        let tmp = TempDir::new().unwrap();
+        let log_path = tmp.path().join("dash_l.log");
+        std::fs::write(
+            &log_path,
+            "   Source : C:\\Src\\\n     Dest : D:\\Dst\\\n  Options : *.* -L -E /R:1 /W:1\n",
+        )
+        .unwrap();
+        let parsed = parse_log_file_to_run_result(&log_path).unwrap();
+        assert!(parsed.dry_run, "expected -L option to mark imported log as dry_run");
     }
 }

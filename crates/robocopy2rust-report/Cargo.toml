@@ -12,6 +12,9 @@ categories.workspace = true
 publish = false
 description = "Self-contained offline HTML, JSON, and Markdown audit report generator and legacy log parser for robocopy2rust"
 
+[lints]
+workspace = true
+
 [dependencies]
 robocopy2rust-core.workspace = true
 robocopy2rust-runner.workspace = true

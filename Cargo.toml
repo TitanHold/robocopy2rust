@@ -21,6 +21,9 @@ authors = ["Robocopy2Rust Contributors"]
 keywords = ["robocopy", "windows", "backup", "gui", "mcp"]
 categories = ["command-line-utilities", "gui", "filesystem"]
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 robocopy2rust-core = { path = "crates/robocopy2rust-core" }
 robocopy2rust-runner = { path = "crates/robocopy2rust-runner" }

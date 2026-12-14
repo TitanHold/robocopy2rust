@@ -723,57 +723,102 @@ pub fn looks_like_robocopy_switch(raw: &str) -> bool {
     looks_like_robocopy_switch_raw(&norm)
 }
 
-fn destructive_switch_for_raw(raw: &str) -> Option<&'static str> {
-    let up = raw.trim().trim_matches('"').trim().to_ascii_uppercase();
-    if up == "/MIR" || up == "-MIR" {
-        Some("/MIR")
-    } else if up == "/PURGE" || up == "-PURGE" {
-        Some("/PURGE")
-    } else if up == "/MOVE" || up == "-MOVE" {
-        Some("/MOVE")
-    } else if up == "/MOV" || up == "-MOV" {
-        Some("/MOV")
-    } else if up == "/JOB" || up == "-JOB" || up.starts_with("/JOB:") || up.starts_with("-JOB:") {
-        Some("/JOB")
-    } else {
-        None
+fn switch_key_from_single_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    let rest = trimmed.strip_prefix('/').or_else(|| trimmed.strip_prefix('-'))?;
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+        return None;
+    }
+    let key = rest.split_once(':').map_or(rest, |(k, _)| k);
+    let key = key.trim_end_matches(['/', '\\']);
+    if key.is_empty() || key.contains('/') || key.contains('\\') {
+        return None;
+    }
+    Some(key.to_ascii_uppercase())
+}
+
+fn destructive_switch_for_single(tok: &str) -> Option<&'static str> {
+    match switch_key_from_single_token(tok)?.as_str() {
+        "MIR" => Some("/MIR"),
+        "PURGE" => Some("/PURGE"),
+        "MOVE" => Some("/MOVE"),
+        "MOV" => Some("/MOV"),
+        "JOB" => Some("/JOB"),
+        _ => None,
     }
 }
 
-fn destructive_switch_for_token(arg: &str) -> Option<&'static str> {
-    if let Some(flag) = destructive_switch_for_raw(arg) {
-        return Some(flag);
+fn collect_destructive_switches_raw(raw: &str, out: &mut Vec<&'static str>) {
+    let mut push_unique = |flag: &'static str| {
+        if !out.contains(&flag) {
+            out.push(flag);
+        }
+    };
+    if let Some(flag) = destructive_switch_for_single(raw) {
+        push_unique(flag);
     }
+    for tok in crate::parser::tokenize_windows_cmdline(raw) {
+        if let Some(flag) = destructive_switch_for_single(&tok) {
+            push_unique(flag);
+        }
+        if tok.chars().any(char::is_whitespace) {
+            for sub in crate::parser::tokenize_windows_cmdline(&tok) {
+                if let Some(flag) = destructive_switch_for_single(&sub) {
+                    push_unique(flag);
+                }
+            }
+        }
+    }
+}
+
+fn destructive_switches_for_token(arg: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    collect_destructive_switches_raw(arg, &mut out);
     let norm = crate::command::normalize_robocopy_path(arg);
-    destructive_switch_for_raw(&norm)
+    if norm != arg {
+        collect_destructive_switches_raw(&norm, &mut out);
+    }
+    out
+}
+
+fn is_side_effect_switch_single(tok: &str) -> bool {
+    matches!(
+        switch_key_from_single_token(tok).as_deref(),
+        Some(
+            "REG"
+                | "JOB"
+                | "SAVE"
+                | "LOG"
+                | "LOG+"
+                | "UNILOG"
+                | "UNILOG+"
+                | "MON"
+                | "MOT"
+                | "MIR"
+                | "PURGE"
+                | "MOVE"
+                | "MOV"
+        )
+    )
 }
 
 fn is_side_effect_switch_raw(raw: &str) -> bool {
-    let up = raw.trim().trim_matches('"').trim().to_ascii_uppercase();
-    let Some(rest) = up.strip_prefix('/').or_else(|| up.strip_prefix('-')) else {
-        return false;
-    };
-    rest == "REG"
-        || rest == "JOB"
-        || rest.starts_with("JOB:")
-        || rest == "SAVE"
-        || rest.starts_with("SAVE:")
-        || rest == "LOG"
-        || rest.starts_with("LOG:")
-        || rest == "LOG+"
-        || rest.starts_with("LOG+:")
-        || rest == "UNILOG"
-        || rest.starts_with("UNILOG:")
-        || rest == "UNILOG+"
-        || rest.starts_with("UNILOG+:")
-        || rest == "MON"
-        || rest.starts_with("MON:")
-        || rest == "MOT"
-        || rest.starts_with("MOT:")
-        || rest == "MIR"
-        || rest == "PURGE"
-        || rest == "MOVE"
-        || rest == "MOV"
+    if is_side_effect_switch_single(raw) {
+        return true;
+    }
+    for tok in crate::parser::tokenize_windows_cmdline(raw) {
+        if is_side_effect_switch_single(&tok) {
+            return true;
+        }
+        if tok.chars().any(char::is_whitespace)
+            && crate::parser::tokenize_windows_cmdline(&tok)
+                .iter()
+                .any(|sub| is_side_effect_switch_single(sub))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn is_side_effect_switch_token(arg: &str) -> bool {
@@ -831,7 +876,7 @@ impl RobocopyJob {
         let has_job_file = self.job_files.load_job.as_deref().is_some_and(|s| !s.trim().is_empty())
             || self
                 .raw_token_streams()
-                .any(|arg| destructive_switch_for_token(arg) == Some("/JOB"));
+                .any(|arg| destructive_switches_for_token(arg).contains(&"/JOB"));
         if has_job_file {
             return true;
         }
@@ -865,7 +910,7 @@ impl RobocopyJob {
             push_unique("/JOB");
         }
         for arg in self.raw_token_streams() {
-            if let Some(flag) = destructive_switch_for_token(arg) {
+            for flag in destructive_switches_for_token(arg) {
                 push_unique(flag);
             }
         }
@@ -1054,6 +1099,10 @@ mod security_tests {
             "\"/MIR\"",
             "/MIR/",
             "-MIR",
+            "/MIR:1",
+            "-PURGE:x",
+            "/E -PURGE",
+            "\"/E -PURGE\"",
             "\"/PURGE\"",
             "/PURGE/",
             "-PURGE",
@@ -1071,6 +1120,21 @@ mod security_tests {
                 "exclude_dirs token {smuggled} must be flagged destructive"
             );
         }
+
+        // Combined /MIR + /JOB: in one extra_args entry must still trip has_destructive_flags under /L
+        let job_multi_with_job = RobocopyJob {
+            logging: LoggingOptions {
+                list_only: true,
+                ..Default::default()
+            },
+            extra_args: vec!["/E /MIR /JOB:evil".to_string()],
+            ..Default::default()
+        };
+        assert!(job_multi_with_job.has_destructive_flags());
+        assert!(is_side_effect_switch_token("/E -PURGE"));
+        assert!(is_side_effect_switch_token("/MIR:1"));
+        assert!(is_side_effect_switch_token("-PURGE:x"));
+        assert!(is_side_effect_switch_token("\"/E -LOG:evil.log\""));
     }
 
     #[test]

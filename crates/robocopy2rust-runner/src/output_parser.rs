@@ -218,13 +218,6 @@ impl RobocopyOutputParser {
             self.in_summary = true;
             return ParsedLineOutcome::SummaryUpdated;
         }
-        if let Some(rest) = trimmed.strip_prefix("Files :")
-            && let Some(row) = parse_count_row(rest, false)
-        {
-            self.summary.files = row;
-            self.in_summary = true;
-            return ParsedLineOutcome::SummaryUpdated;
-        }
         if let Some(rest) = trimmed.strip_prefix("Bytes :")
             && let Some(row) = parse_count_row(rest, true)
         {

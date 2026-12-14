@@ -12,6 +12,9 @@ categories.workspace = true
 publish = false
 description = "Unified CLI orchestrator for robocopy2rust (build, parse, decode, dry-run, run, profile, report, env, mcp, gui)"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "robocopy2rust"
 path = "src/main.rs"
