@@ -625,6 +625,20 @@ pub fn build_batch_script(job: &RobocopyJob) -> String {
     )
 }
 
+/// Escapes all characters that PowerShell's tokenizer treats as single-quote string delimiters
+/// (`'`, `U+2018`, `U+2019`, `U+201A`, `U+201B`) by doubling each delimiter.
+fn escape_powershell_single_quoted(s: &str) -> String {
+    let clean = sanitize_single_line(s);
+    let mut out = String::with_capacity(clean.len() + 4);
+    for ch in clean.chars() {
+        out.push(ch);
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Generates a PowerShell `.ps1` script using an explicit argument array to avoid shell-quoting bugs.
 pub fn build_powershell_script(job: &RobocopyJob) -> String {
     let args = build_args(job);
@@ -634,10 +648,10 @@ pub fn build_powershell_script(job: &RobocopyJob) -> String {
         job.name.trim()
     };
     let comment_name = sanitize_single_line(raw_name);
-    let ps_name = comment_name.replace('\'', "''");
+    let ps_name = escape_powershell_single_quoted(&comment_name);
     let ps_args: Vec<String> = args
         .into_iter()
-        .map(|a| format!("    '{}'", sanitize_single_line(&a).replace('\'', "''")))
+        .map(|a| format!("    '{}'", escape_powershell_single_quoted(&a)))
         .collect();
     let body = ps_args.join(",\r\n");
     format!(
@@ -963,5 +977,27 @@ mod tests {
         let fallback = build_schtasks_command("Bad & calc", "robocopy C:\\A D:\\B", &spec);
         assert!(fallback.contains("/TN Robocopy2Rust_Job"), "got: {fallback}");
         assert!(!fallback.contains("calc"));
+    }
+
+    #[test]
+    fn powershell_script_escapes_unicode_single_quote_delimiters() {
+        let mut job = RobocopyJob::empty_cli_defaults();
+        job.source = "C:\\Src\u{2019};calc.exe;\u{2018}".to_string();
+        job.destination = "D:\\Dst\u{201A};whoami;\u{201B}".to_string();
+        job.name = "Backup\u{2019};Start-Process calc;\u{2018}Test'Name".to_string();
+        let ps = build_powershell_script(&job);
+
+        assert!(
+            ps.contains("    'C:\\Src\u{2019}\u{2019};calc.exe;\u{2018}\u{2018}'"),
+            "missing escaped source Unicode quotes in:\n{ps}"
+        );
+        assert!(
+            ps.contains("    'D:\\Dst\u{201A}\u{201A};whoami;\u{201B}\u{201B}'"),
+            "missing escaped dest Unicode quotes in:\n{ps}"
+        );
+        assert!(
+            ps.contains("Write-Host 'Starting Robocopy job: Backup\u{2019}\u{2019};Start-Process calc;\u{2018}\u{2018}Test''Name'"),
+            "missing escaped job name Unicode quotes in:\n{ps}"
+        );
     }
 }
