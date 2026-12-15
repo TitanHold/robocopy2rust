@@ -4,19 +4,17 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/TitanHold/robocopy2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/TitanHold/robocopy2rust/actions/workflows/ci.yml)
-
-**Prebuilt Binaries ([v0.1.0 Release](https://github.com/TitanHold/robocopy2rust/releases/tag/v0.1.0))** • Ready-to-submit **WinGet** & **Homebrew** manifests live in [`packaging/`](packaging/README.md).
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.89%2B)-orange.svg)](Cargo.toml)
 [![Architecture: 7 Crates](https://img.shields.io/badge/Workspace-7%20Crates-emerald.svg)](Cargo.toml)
 [![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/robocopy2rust-win32)
-[![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-purple.svg)](crates/robocopy2rust-mcp)
+[![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(9%20Tools)-purple.svg)](crates/robocopy2rust-mcp)
 
 > [!WARNING]
-> **Status: Alpha — Active Development, Not Ready for Public Use** — Beta builds are planned for Q1 2027.
+> **Status: Alpha — Active Development, Not Ready for Public Use** — Build from source during Alpha; prebuilt Beta builds are planned for Q1 2027. Draft **WinGet** & **Homebrew** manifests live in [`packaging/`](packaging/README.md).
 
-**`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`). It ships **two specialized pure-Rust GUIs** sharing the same core engine:
-1. **`robocopy2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), engineered for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) shipping on **Linux**, **macOS**, and **Windows** (`robocopy2rust gui --iced`).
+**`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`). It provides **two specialized pure-Rust GUIs** sharing the same core engine:
+1. **`robocopy2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
+2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Linux**, **macOS**, and **Windows** (`robocopy2rust gui --iced`).
 
 Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 
@@ -172,6 +170,13 @@ Compiled binaries are emitted to `target\release\`:
 - **`#![forbid(unsafe_code)]` Core & Tooling**: Compiled with `#![forbid(unsafe_code)]` across `core`, `runner`, `report`, `mcp`, `cli`, and `iced` (`unsafe` isolated strictly to native Win32 windowing calls in `robocopy2rust-win32`).
 - **Air-Gapped HTML Report CSP**: Generated HTML audit reports enforce `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';` with zero external requests.
 - **MSVC Binary Mitigations & SBOM**: Windows `x86_64` MSVC release builds combine `/STACK:16777216`, Control Flow Guard (`-C control-flow-guard=on`), and CET Shadow Stack (`/CETCOMPAT`), and all release archives ship `SBOM-crates.txt` (`cargo tree --workspace --locked`).
+
+## Wiki Documentation
+
+Explore the full [**`robocopy2rust` Project Wiki**](https://github.com/TitanHold/robocopy2rust/wiki):
+- [CLI & `.rcj` Reference](https://github.com/TitanHold/robocopy2rust/wiki/CLI-Reference)
+- [MCP Server Guide (`robocopy2rust-mcp`)](https://github.com/TitanHold/robocopy2rust/wiki/MCP-Server-Guide)
+- [Safety Guards & Exit Code Decoder](https://github.com/TitanHold/robocopy2rust/wiki/Safety-and-Exit-Codes)
 
 ## License
 
