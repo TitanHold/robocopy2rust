@@ -4,15 +4,8 @@ class Robocopy2rust < Formula
   version "0.1.0"
   license "Apache-2.0"
 
-  on_macos do
-    if Hardware::CPU.arm?
-      url "https://github.com/TitanHold/robocopy2rust/releases/download/v0.1.0/robocopy2rust-aarch64-apple-darwin.tar.gz"
-      sha256 "b0505479aac88c546f0b2b74d2f75e209fbe7734c18204d843c96214b823c17c"
-    else
-      url "https://github.com/TitanHold/robocopy2rust/releases/download/v0.1.0/robocopy2rust-x86_64-apple-darwin.tar.gz"
-      sha256 "11a236c782668459f62e9f2a6b21e0acab4b92e8926cbf201212c496acd2eef0"
-    end
-  end
+  # Platform Support: Linux (x86_64) via Homebrew; macOS is currently not supported for the time being.
+  depends_on :linux
 
   on_linux do
     if Hardware::CPU.intel?

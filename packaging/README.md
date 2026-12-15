@@ -18,7 +18,7 @@ wingetcreate submit .\packaging\winget\manifests\t\TitanHold\robocopy2rust\0.1.0
 
 Installed portable command aliases: `robocopy2rust`, `robocopy2rust-win32`, `robocopy2rust-iced`, `robocopy2rust-mcp`.
 
-## 2. Homebrew (`macOS` & `Linux`)
+## 2. Homebrew (`Linux`; macOS is currently not supported for the time being)
 
 Copy `packaging/homebrew/robocopy2rust.rb` into `Formula/robocopy2rust.rb` of a tap repository (e.g., `TitanHold/homebrew-tap`):
 

@@ -10,11 +10,13 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(9%20Tools)-purple.svg)](crates/robocopy2rust-mcp)
 
 > [!WARNING]
-> **Status: Alpha — Active Development, Not Ready for Public Use** — Build from source during Alpha; prebuilt Beta builds are planned for Q1 2027. Draft **WinGet** & **Homebrew** manifests live in [`packaging/`](packaging/README.md).
+> **Status: Alpha — Active Development, Not Ready for Public Use** — Build from source during Alpha; prebuilt Beta builds are planned for Q1 2027. Draft **WinGet** & **Linux Homebrew** manifests live in [`packaging/`](packaging/README.md).
+
+> **Platform Support:** Windows (`x86_64`) and Linux (`x86_64`). macOS is currently not supported for the time being.
 
 **`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`). It provides **two specialized pure-Rust GUIs** sharing the same core engine:
 1. **`robocopy2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Linux**, **macOS**, and **Windows** (`robocopy2rust gui --iced`).
+2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`robocopy2rust gui --iced`).
 
 Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 
@@ -25,7 +27,7 @@ Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 | Capability | `robocopy2rust` (WinSafe + Iced) | Raw `robocopy.exe` | Legacy GUIs (RoboGUI / ChoEazyCopy) | Ad-hoc PowerShell Scripts |
 | :--- | :--- | :--- | :--- | :--- |
 | **Windows Native & RDP Stability** | **Authentic Win32 (`winsafe`) — zero GPU/OpenGL crash risk over RDP/VMs** | Console only | .NET Framework / WinForms | None |
-| **Cross-Platform Parity** | **Unified Iced 0.14 UI on Linux, macOS, and Windows (with `tiny-skia` CPU fallback)** | Windows only | Windows only | PowerShell only |
+| **Cross-Platform Parity** | **Unified Iced 0.14 UI on Windows and Linux (with `tiny-skia` CPU fallback)** | Windows only | Windows only | PowerShell only |
 | **Windows 10/11 Switches** | **Full coverage (`/IoMaxSize`, `/IoRate`, `/LFSM`, `/COMPRESS`, `/NOCLONE`, `/SPARSE`)** | Manual flag recall | Partial / dated switches | Manual string concatenation |
 | **Quoting & Trailing `\` Safety** | **Automatic path normalization + `CommandLineToArgvW` backslash doubling** | Easy to break `"C:\dir\"` | Basic quoting | Error-prone string escaping |
 | **Bidirectional `.rcj` & CLI Parser** | **Paste any command or import UTF-8/UTF-16 `.rcj` back into GUI** | Separate `/JOB:` syntax | Export only or partial | None |
@@ -48,7 +50,7 @@ robocopy2rust/
 │   ├── robocopy2rust-mcp/             # Model Context Protocol (MCP) JSON-RPC 2.0 stdio server & standalone `robocopy2rust-mcp` binary
 │   ├── robocopy2rust-cli/             # Unified CLI (`robocopy2rust`): presets, build, parse, decode, dry-run, run, profile, report, env, mcp, gui
 │   ├── robocopy2rust-win32/           # Native zero-GPU Win32 desktop console on WinSafe 0.0.29 (`robocopy2rust-win32`)
-│   └── robocopy2rust-iced/            # Cross-platform Iced 0.14 desktop console (`robocopy2rust-iced`: Linux, macOS, Windows)
+│   └── robocopy2rust-iced/            # Cross-platform Iced 0.14 desktop console (`robocopy2rust-iced`: Linux, Windows)
 └── .github/workflows/                 # Cross-platform CI (`fmt`, `clippy`, `test`, `release`) and GitHub Release packaging
 ```
 
@@ -56,7 +58,7 @@ robocopy2rust/
 
 ## Dual Desktop Consoles (`robocopy2rust-win32` & `robocopy2rust-iced`)
 
-- **Default Launch**: Running `robocopy2rust` with no arguments (or `robocopy2rust gui`) launches **`robocopy2rust-win32.exe`** on Windows and **`robocopy2rust-iced`** on Linux/macOS.
+- **Default Launch**: Running `robocopy2rust` with no arguments (or `robocopy2rust gui`) launches **`robocopy2rust-win32.exe`** on Windows and **`robocopy2rust-iced`** on Linux.
 - **Cross-Platform Iced on Windows**: Run `robocopy2rust-iced.exe` directly or invoke `robocopy2rust gui --iced` to launch the matching Iced UI on Windows (supports `ICED_BACKEND=tiny-skia` for software rendering fallback).
 
 Both GUIs provide full feature parity across:
@@ -76,7 +78,7 @@ Both GUIs provide full feature parity across:
 ## Command-Line Interface (`robocopy2rust`)
 
 ```powershell
-# Launch the platform default Desktop GUI (WinSafe Win32 on Windows, Iced on Linux/macOS)
+# Launch the platform default Desktop GUI (WinSafe Win32 on Windows, Iced on Linux)
 robocopy2rust
 
 # Launch the cross-platform Iced GUI explicitly on Windows
