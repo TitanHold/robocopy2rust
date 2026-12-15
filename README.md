@@ -14,6 +14,16 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 > **Platform Support:** Windows (`x86_64`) and Linux (`x86_64`). macOS is currently not supported for the time being.
 
+<!-- GUAP-ALPHA-START -->
+## v1 Alpha Pre-Release & Screenshots
+
+- **Initial v1 Alpha Release (`2026.12.15-7a69`)**: [Robocopy2Rust v1 Alpha (2026.12.15-7a69)](https://github.com/TitanHold/robocopy2rust/releases/tag/2026.12.15-7a69) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
+
+| Native Win32 (`robocopy2rust-win32.exe`) | Cross-Platform Iced 0.14 (`robocopy2rust-iced`) |
+| :---: | :---: |
+| ![robocopy2rust Win32 GUI](docs/screenshots/robocopy2rust-win32.png) | ![robocopy2rust Iced GUI](docs/screenshots/robocopy2rust-iced.png) |
+<!-- GUAP-ALPHA-END -->
+
 **`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`). It provides **two specialized pure-Rust GUIs** sharing the same core engine:
 1. **`robocopy2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
 2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`robocopy2rust gui --iced`).
