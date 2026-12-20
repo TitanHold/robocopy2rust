@@ -7,7 +7,9 @@ use guap_table::{
     GuapQuery, RollbackContract, Row, SuiteWorkbenchHost, TableData, TableSchema, TableSnapshot, TargetEnvironment,
     UiPolicyPosture, apply_query,
 };
-use robocopy2rust_core::{RobocopyJob, ValidationSeverity, format_command_line, parse_command_line, validate_job};
+use robocopy2rust_core::{
+    RobocopyJob, ValidationSeverity, find_preset, format_command_line, parse_command_line, validate_job,
+};
 use robocopy2rust_runner::RunResult;
 
 use crate::file_actions_table;
@@ -162,12 +164,7 @@ impl SuiteWorkbenchHost for RobocopyWorkbenchHost {
     }
 
     fn stage_mutating_action(&self, tool_id: &str, args_json: &str) -> Result<ApprovalCardViewModel, String> {
-        let destructive = self.job.copy.mirror
-            || self.job.copy.purge
-            || self.job.copy.move_files
-            || self.job.copy.move_files_and_dirs
-            || args_json.contains("/MIR")
-            || args_json.contains("/MOVE");
+        let destructive = !self.job.destructive_switch_names().is_empty() || args_json_has_destructive_flags(args_json);
 
         let rollback = if destructive {
             RollbackContract::IrreversibleConfirmToken {
@@ -196,6 +193,60 @@ impl SuiteWorkbenchHost for RobocopyWorkbenchHost {
             status: ApprovalStatus::Pending,
         })
     }
+}
+
+fn string_has_destructive_switch(raw: &str) -> bool {
+    let parsed = parse_command_line(raw).job;
+    if !parsed.destructive_switch_names().is_empty() {
+        return true;
+    }
+    let probe = RobocopyJob {
+        extra_args: vec![raw.to_string()],
+        ..RobocopyJob::default()
+    };
+    !probe.destructive_switch_names().is_empty()
+}
+
+fn args_json_has_destructive_flags(args_json: &str) -> bool {
+    fn walk_value(val: &serde_json::Value) -> bool {
+        match val {
+            serde_json::Value::String(s) => string_has_destructive_switch(s),
+            serde_json::Value::Array(arr) => arr.iter().any(walk_value),
+            serde_json::Value::Object(map) => {
+                if let Some(preset_name) = map.get("preset").and_then(serde_json::Value::as_str)
+                    && find_preset(preset_name)
+                        .is_some_and(|p| p.destructive || !p.job.destructive_switch_names().is_empty())
+                {
+                    return true;
+                }
+                if let Some(job_val) = map.get("job")
+                    && let Ok(job) = serde_json::from_value::<RobocopyJob>(job_val.clone())
+                    && !job.destructive_switch_names().is_empty()
+                {
+                    return true;
+                }
+                if map
+                    .get("mirror")
+                    .or_else(|| map.get("purge"))
+                    .or_else(|| map.get("move_files"))
+                    .or_else(|| map.get("move_files_and_dirs"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    return true;
+                }
+                map.values().any(walk_value)
+            }
+            _ => false,
+        }
+    }
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(args_json)
+        && walk_value(&val)
+    {
+        return true;
+    }
+    string_has_destructive_switch(args_json)
 }
 
 #[cfg(test)]
@@ -260,5 +311,42 @@ mod tests {
             shell.approval_cards[0].status,
             ApprovalStatus::Executed { can_undo: false, .. }
         ));
+    }
+
+    #[test]
+    fn stage_mutating_action_catches_case_insensitive_dash_and_smuggled_destructive_flags() {
+        // Destructive switch in extra_args on the host job must require MIRROR token
+        let mut host = RobocopyWorkbenchHost::default();
+        host.job.extra_args.push("-purge".to_string());
+        let card = host
+            .stage_mutating_action("robocopy2rust.run_mirror", "{}")
+            .expect("staged");
+        assert!(matches!(
+            card.rollback,
+            RollbackContract::IrreversibleConfirmToken { ref required_token } if required_token == "MIRROR"
+        ));
+
+        // Lowercase /mir, -purge, /mov, /job:, and destructive preset in args_json must also require MIRROR token
+        let clean_host = RobocopyWorkbenchHost::default();
+        for payload in [
+            r#"{"command": "robocopy C:\\Src D:\\Dst /mir"}"#,
+            r#"{"command": "robocopy C:\\Src D:\\Dst -purge"}"#,
+            r#"{"command": "robocopy C:\\Src D:\\Dst /mov"}"#,
+            r#"{"command": "robocopy C:\\Src D:\\Dst /job:nightly"}"#,
+            r#"{"preset": "exact-mirror"}"#,
+            r#"{"job": {"copy": {"purge": true}}}"#,
+        ] {
+            let staged = clean_host
+                .stage_mutating_action("robocopy2rust.run_mirror", payload)
+                .expect("staged");
+            assert!(
+                matches!(
+                    staged.rollback,
+                    RollbackContract::IrreversibleConfirmToken { ref required_token } if required_token == "MIRROR"
+                ),
+                "payload {payload} must require IrreversibleConfirmToken(MIRROR), got: {:?}",
+                staged.rollback
+            );
+        }
     }
 }

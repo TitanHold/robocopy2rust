@@ -163,7 +163,8 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             }))
         }
         "robocopy2rust_decode_exit_code" => {
-            let code = args["code"].as_i64().ok_or("Missing required integer 'code'")? as i32;
+            let raw_code = args["code"].as_i64().ok_or("Missing required integer 'code'")?;
+            let code = i32::try_from(raw_code).map_err(|_| format!("Exit code {raw_code} is out of i32 range"))?;
             let info = decode_exit_code(code);
             serde_json::to_value(info).map_err(|e| e.to_string())
         }

@@ -9,8 +9,8 @@ use winsafe::{co, gui, prelude::*};
 
 use super::{
     IDM_ABOUT, IDM_COPY_CMD, IDM_DRY_RUN, IDM_EXIT, IDM_EXPORT_BAT, IDM_EXPORT_PS1, IDM_EXPORT_RCJ, IDM_IMPORT_RCJ,
-    IDM_QUEUE_ADD, IDM_REPORT_ALL, IDM_REPORT_HTML, IDM_RESET_JOB, IDM_RUN_JOB, IDM_SAVE_PROFILE, IDM_STOP_JOB,
-    IDM_SWAP_PATHS, Win32App,
+    IDM_QUEUE_ADD, IDM_REPORT_ALL, IDM_REPORT_HTML, IDM_REPORT_JSON, IDM_REPORT_MD, IDM_RESET_JOB, IDM_RUN_JOB,
+    IDM_SAVE_PROFILE, IDM_STOP_JOB, IDM_SWAP_PATHS, Win32App,
 };
 use crate::win32_dialogs::{copy_to_clipboard, pick_folder, pick_save_file};
 use crate::win32_state::BatchStatus;
@@ -898,6 +898,8 @@ impl Win32App {
             }),
         );
         wire_menu(IDM_REPORT_HTML, Box::new(|a| a.export_report(ReportFormat::Html)));
+        wire_menu(IDM_REPORT_JSON, Box::new(|a| a.export_report(ReportFormat::Json)));
+        wire_menu(IDM_REPORT_MD, Box::new(|a| a.export_report(ReportFormat::Markdown)));
         wire_menu(IDM_REPORT_ALL, Box::new(|a| a.export_report(ReportFormat::All)));
         wire_menu(
             IDM_EXIT,

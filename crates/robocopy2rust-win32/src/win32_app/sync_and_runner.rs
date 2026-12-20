@@ -13,7 +13,9 @@ use winsafe::{self as w, co, gui, msg, prelude::*};
 
 use super::Win32App;
 use crate::win32_dialogs::{pick_folder, pick_open_file, pick_save_file};
-use crate::win32_state::{ActionFilter, BatchStatus, Win32State, join_tokens, read_rcj_bounded, split_tokens};
+use crate::win32_state::{
+    ActionFilter, BatchStatus, Win32State, join_tokens, read_rcj_bounded, report_save_dialog_spec, split_tokens,
+};
 
 const TAB_CONSOLE_IDX: u32 = 5;
 
@@ -978,12 +980,13 @@ impl Win32App {
             .flatten()
             .map(std::path::PathBuf::from)
         } else {
+            let (default_name, default_ext, filter_label, filter_pattern) = report_save_dialog_spec(fmt);
             pick_save_file(
                 self.wnd.hwnd(),
                 "Save Robocopy2Rust Audit Report",
-                "robocopy2rust_report.html",
-                "html",
-                &[("HTML Report", "*.html")],
+                default_name,
+                default_ext,
+                &[(filter_label, filter_pattern), ("All Files (*.*)", "*.*")],
             )
             .ok()
             .flatten()

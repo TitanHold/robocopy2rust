@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use guap_mcp::{JsonRpcError, PolicyGate, PolicyMode, RollbackSnapshot};
 use robocopy2rust_core::{ProfileStore, SavedProfile, encode_hex_lower};
@@ -9,6 +11,50 @@ use serde_json::{Value, json};
 use crate::manifest::tool_is_known;
 
 pub(crate) const MAX_ROLLBACK_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Tracks server-issued [`RollbackSnapshot`] receipts for live `guap/rollback`
+/// authentication and single-use replay protection.
+#[derive(Debug, Default)]
+pub(crate) struct IssuedSnapshotRegistry {
+    snapshots: Mutex<BTreeMap<String, RollbackSnapshot>>,
+}
+
+impl IssuedSnapshotRegistry {
+    pub(crate) fn register(&self, snapshot: RollbackSnapshot) {
+        if snapshot.restorable && !snapshot.snapshot_id.trim().is_empty() {
+            let mut guard = self.snapshots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.insert(snapshot.snapshot_id.clone(), snapshot);
+        }
+    }
+
+    pub(crate) fn capture_from_result(&self, result: &Value) {
+        let candidate = result
+            .get("rollback_snapshot")
+            .or_else(|| result.pointer("/structuredContent/rollback_snapshot"));
+        if let Some(val) = candidate
+            && let Ok(snap) = serde_json::from_value::<RollbackSnapshot>(val.clone())
+        {
+            self.register(snap);
+        }
+    }
+
+    pub(crate) fn verify_and_consume(&self, snapshot: &RollbackSnapshot) -> Result<(), JsonRpcError> {
+        let mut guard = self.snapshots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let verified = guard
+            .get(&snapshot.snapshot_id)
+            .is_some_and(|recorded| recorded == snapshot);
+        if !verified {
+            return Err(JsonRpcError::policy_denied(format!(
+                "SAFETY REFUSAL: rollback snapshot '{}' was not issued by this server or was modified",
+                snapshot.snapshot_id
+            )));
+        }
+        // Atomically consume the server-issued snapshot before releasing the lock so
+        // concurrent or repeated live rollback requests can never replay it.
+        guard.remove(&snapshot.snapshot_id);
+        Ok(())
+    }
+}
 
 fn default_true() -> bool {
     true
@@ -486,7 +532,11 @@ fn enforce_rollback_policy(action: &str, params: &Value, dry_run: bool, gate: &P
     }
 }
 
-pub(crate) fn dispatch_rollback(params: &Value, gate: &PolicyGate) -> Result<Value, JsonRpcError> {
+pub(crate) fn dispatch_rollback(
+    params: &Value,
+    gate: &PolicyGate,
+    registry: &IssuedSnapshotRegistry,
+) -> Result<Value, JsonRpcError> {
     if gate.is_forensic_locked() || gate.mode() == PolicyMode::ReadOnlyOnly {
         return Err(JsonRpcError::policy_denied(
             "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly/forensic_lock policy",
@@ -525,8 +575,18 @@ pub(crate) fn dispatch_rollback(params: &Value, gate: &PolicyGate) -> Result<Val
     }
 
     match snapshot.action.as_str() {
-        "robocopy2rust_profiles" => execute_profiles_rollback(&snapshot, dry_run),
-        "robocopy2rust_report" => execute_report_rollback(&snapshot, dry_run),
+        "robocopy2rust_profiles" => {
+            if !dry_run {
+                registry.verify_and_consume(&snapshot)?;
+            }
+            execute_profiles_rollback(&snapshot, dry_run)
+        }
+        "robocopy2rust_report" => {
+            if !dry_run {
+                registry.verify_and_consume(&snapshot)?;
+            }
+            execute_report_rollback(&snapshot, dry_run)
+        }
         action if tool_is_known(action) => Err(JsonRpcError::internal_error(format!(
             "action '{action}' does not implement automated rollback"
         ))),
