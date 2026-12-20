@@ -1,30 +1,215 @@
 use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use guap_mcp::{JsonRpcError, PolicyGate, PolicyMode, RollbackSnapshot};
 use robocopy2rust_core::{ProfileStore, SavedProfile, encode_hex_lower};
 use robocopy2rust_report::ReportFormat;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tracing::error;
 
 use crate::manifest::tool_is_known;
 
 pub(crate) const MAX_ROLLBACK_FILE_BYTES: usize = 4 * 1024 * 1024;
+const ROLLBACK_FILE_SUFFIX: &str = ".rollback.json";
+const MAX_SNAPSHOT_ID_LEN: usize = 128;
+
+static ROLLBACK_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unissued_snapshot_error(snapshot_id: &str) -> JsonRpcError {
+    JsonRpcError::policy_denied(format!(
+        "SAFETY REFUSAL: rollback snapshot '{snapshot_id}' was not issued by this server or was modified"
+    ))
+}
+
+fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
+    if snapshot_id.is_empty() || snapshot_id.len() > MAX_SNAPSHOT_ID_LEN {
+        return Err(format!("rollback snapshot_id must be 1..={MAX_SNAPSHOT_ID_LEN} bytes"));
+    }
+    if snapshot_id.starts_with('.')
+        || snapshot_id.contains("..")
+        || !snapshot_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(format!(
+            "invalid rollback snapshot_id '{snapshot_id}': only ASCII [A-Za-z0-9._-] without leading '.' or '..' is permitted"
+        ));
+    }
+    Ok(())
+}
+
+fn check_existing_rollback_dir(dir: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("rollback directory '{}' must not be a symlink", dir.display()),
+        ));
+    }
+    if !meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("rollback directory '{}' is not a directory", dir.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_rollback_dir(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rollback directory path must not be empty",
+        ));
+    }
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("rollback directory '{}' must not be a symlink", dir.display()),
+                ));
+            }
+            if !meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("rollback directory '{}' is not a directory", dir.display()),
+                ));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir)?;
+            check_existing_rollback_dir(dir)?;
+        }
+        Err(e) => return Err(e),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_snapshot_atomic(dir: &Path, snapshot_id: &str, bytes: &[u8]) -> io::Result<()> {
+    check_existing_rollback_dir(dir)?;
+    let dst = dir.join(format!("{snapshot_id}{ROLLBACK_FILE_SUFFIX}"));
+    let seq = ROLLBACK_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".{snapshot_id}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, &dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+fn read_snapshot_file_bounded(path: &Path, snapshot_id: &str) -> Result<RollbackSnapshot, JsonRpcError> {
+    let meta = fs::symlink_metadata(path).map_err(|_| unissued_snapshot_error(snapshot_id))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(unissued_snapshot_error(snapshot_id));
+    }
+    if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+        return Err(unissued_snapshot_error(snapshot_id));
+    }
+    let file = fs::File::open(path).map_err(|_| unissued_snapshot_error(snapshot_id))?;
+    let file_meta = file.metadata().map_err(|_| unissued_snapshot_error(snapshot_id))?;
+    if !file_meta.file_type().is_file() || file_meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+        return Err(unissued_snapshot_error(snapshot_id));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != file_meta.dev() || meta.ino() != file_meta.ino() {
+            return Err(unissued_snapshot_error(snapshot_id));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_ROLLBACK_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unissued_snapshot_error(snapshot_id))?;
+    if bytes.len() > MAX_ROLLBACK_FILE_BYTES {
+        return Err(unissued_snapshot_error(snapshot_id));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| unissued_snapshot_error(snapshot_id))
+}
 
 /// Tracks server-issued [`RollbackSnapshot`] receipts for live `guap/rollback`
 /// authentication and single-use replay protection.
 #[derive(Debug, Default)]
-pub(crate) struct IssuedSnapshotRegistry {
+pub struct IssuedSnapshotRegistry {
     snapshots: Mutex<BTreeMap<String, RollbackSnapshot>>,
+    storage_dir: Option<PathBuf>,
 }
 
 impl IssuedSnapshotRegistry {
-    pub(crate) fn register(&self, snapshot: RollbackSnapshot) {
-        if snapshot.restorable && !snapshot.snapshot_id.trim().is_empty() {
-            let mut guard = self.snapshots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.insert(snapshot.snapshot_id.clone(), snapshot);
+    /// Creates a persistent registry backed by `dir`, creating it with `0o700`
+    /// permissions on Unix and rejecting symlinked or non-directory paths.
+    pub fn with_dir(dir: impl Into<PathBuf>) -> io::Result<Self> {
+        let dir = dir.into();
+        ensure_rollback_dir(&dir)?;
+        Ok(Self {
+            snapshots: Mutex::new(BTreeMap::new()),
+            storage_dir: Some(dir),
+        })
+    }
+
+    pub fn storage_dir(&self) -> Option<&Path> {
+        self.storage_dir.as_deref()
+    }
+
+    pub fn register(&self, snapshot: RollbackSnapshot) {
+        if let Err(err) = self.try_register(snapshot) {
+            error!(error = %err, "Failed persisting issued rollback snapshot");
         }
+    }
+
+    pub(crate) fn try_register(&self, snapshot: RollbackSnapshot) -> Result<(), String> {
+        if !snapshot.restorable || snapshot.snapshot_id.trim().is_empty() {
+            return Ok(());
+        }
+        validate_snapshot_id(&snapshot.snapshot_id)?;
+        let mut guard = self.snapshots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref dir) = self.storage_dir {
+            let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
+            write_snapshot_atomic(dir, &snapshot.snapshot_id, &bytes)
+                .map_err(|e| format!("failed persisting rollback snapshot '{}': {e}", snapshot.snapshot_id))?;
+        }
+        guard.insert(snapshot.snapshot_id.clone(), snapshot);
+        Ok(())
     }
 
     pub(crate) fn capture_from_result(&self, result: &Value) {
@@ -38,16 +223,35 @@ impl IssuedSnapshotRegistry {
         }
     }
 
-    pub(crate) fn verify_and_consume(&self, snapshot: &RollbackSnapshot) -> Result<(), JsonRpcError> {
+    pub fn verify_and_consume(&self, snapshot: &RollbackSnapshot) -> Result<(), JsonRpcError> {
+        validate_snapshot_id(&snapshot.snapshot_id).map_err(|_| unissued_snapshot_error(&snapshot.snapshot_id))?;
         let mut guard = self.snapshots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref dir) = self.storage_dir {
+            check_existing_rollback_dir(dir).map_err(|_| unissued_snapshot_error(&snapshot.snapshot_id))?;
+            let path = dir.join(format!("{}{ROLLBACK_FILE_SUFFIX}", snapshot.snapshot_id));
+            let recorded = read_snapshot_file_bounded(&path, &snapshot.snapshot_id)?;
+            if !recorded.restorable || recorded.snapshot_id != snapshot.snapshot_id || recorded != *snapshot {
+                return Err(unissued_snapshot_error(&snapshot.snapshot_id));
+            }
+            // Atomically unlink the on-disk receipt so cross-process or repeated live
+            // rollback calls can never replay it.
+            return match fs::remove_file(&path) {
+                Ok(()) => {
+                    guard.remove(&snapshot.snapshot_id);
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Err(unissued_snapshot_error(&snapshot.snapshot_id)),
+                Err(e) => Err(JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: failed consuming rollback snapshot '{}': {e}",
+                    snapshot.snapshot_id
+                ))),
+            };
+        }
         let verified = guard
             .get(&snapshot.snapshot_id)
-            .is_some_and(|recorded| recorded == snapshot);
+            .is_some_and(|recorded| recorded.snapshot_id == snapshot.snapshot_id && recorded == snapshot);
         if !verified {
-            return Err(JsonRpcError::policy_denied(format!(
-                "SAFETY REFUSAL: rollback snapshot '{}' was not issued by this server or was modified",
-                snapshot.snapshot_id
-            )));
+            return Err(unissued_snapshot_error(&snapshot.snapshot_id));
         }
         // Atomically consume the server-issued snapshot before releasing the lock so
         // concurrent or repeated live rollback requests can never replay it.
@@ -611,5 +815,100 @@ pub(crate) fn dispatch_rollback(
         unknown => Err(JsonRpcError::method_not_found(format!(
             "unknown rollback action '{unknown}'"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_snapshot_id_rejects_traversal_and_control_chars() {
+        assert!(validate_snapshot_id("rb-1795894159000-42-0001").is_ok());
+        assert!(validate_snapshot_id("snap_1.0-alpha").is_ok());
+
+        let too_long = "a".repeat(MAX_SNAPSHOT_ID_LEN + 1);
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "foo..bar",
+            "a\0b",
+            "a\nb",
+            "bad id",
+            "café",
+            too_long.as_str(),
+        ] {
+            assert!(validate_snapshot_id(bad).is_err(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn with_dir_rejects_file_and_symlink_and_verifies_file_integrity() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file_path = tmp.path().join("not_a_dir");
+        fs::write(&file_path, b"x").unwrap();
+        assert!(IssuedSnapshotRegistry::with_dir(&file_path).is_err());
+
+        let rb_dir = tmp.path().join("rollback");
+        let reg = IssuedSnapshotRegistry::with_dir(&rb_dir).unwrap();
+        assert_eq!(reg.storage_dir(), Some(rb_dir.as_path()));
+
+        // Invalid snapshot_id is rejected without writing any file
+        let bad_snap = RollbackSnapshot::new("robocopy2rust_profiles", "job", json!({}), "hint", true)
+            .with_snapshot_id("../escape");
+        assert!(reg.try_register(bad_snap.clone()).is_err());
+        assert!(reg.verify_and_consume(&bad_snap).is_err());
+        assert_eq!(fs::read_dir(&rb_dir).unwrap().count(), 0);
+
+        // Non-restorable snapshot is not persisted
+        let non_rest = RollbackSnapshot::non_restorable("robocopy2rust_profiles", "job", json!({}), "hint");
+        reg.try_register(non_rest).unwrap();
+        assert_eq!(fs::read_dir(&rb_dir).unwrap().count(), 0);
+
+        // Mismatched snapshot_id inside on-disk JSON fails with -32003
+        let spoofed = RollbackSnapshot::new("robocopy2rust_profiles", "job", json!({}), "hint", true)
+            .with_snapshot_id("rb-actual-id");
+        let expected = spoofed.clone().with_snapshot_id("rb-expected-id");
+        fs::write(
+            rb_dir.join("rb-expected-id.rollback.json"),
+            serde_json::to_vec_pretty(&spoofed).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reg.verify_and_consume(&expected).unwrap_err().code, -32003);
+
+        // Oversized snapshot file fails with -32003
+        let big = RollbackSnapshot::new("robocopy2rust_profiles", "job", json!({}), "hint", true)
+            .with_snapshot_id("rb-oversized");
+        let big_path = rb_dir.join("rb-oversized.rollback.json");
+        let f = fs::File::create(&big_path).unwrap();
+        f.set_len((MAX_ROLLBACK_FILE_BYTES as u64) + 1).unwrap();
+        drop(f);
+        assert_eq!(reg.verify_and_consume(&big).unwrap_err().code, -32003);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+
+            let dir_mode = fs::metadata(&rb_dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+
+            let link_dir = tmp.path().join("rollback_link");
+            symlink(&rb_dir, &link_dir).unwrap();
+            assert!(IssuedSnapshotRegistry::with_dir(&link_dir).is_err());
+
+            let real_snap = RollbackSnapshot::new("robocopy2rust_profiles", "job", json!({}), "hint", true)
+                .with_snapshot_id("rb-real-target");
+            let outside_file = tmp.path().join("outside.rollback.json");
+            fs::write(&outside_file, serde_json::to_vec_pretty(&real_snap).unwrap()).unwrap();
+            let link_file = rb_dir.join("rb-real-target.rollback.json");
+            symlink(&outside_file, &link_file).unwrap();
+            assert_eq!(reg.verify_and_consume(&real_snap).unwrap_err().code, -32003);
+            assert!(outside_file.is_file());
+        }
     }
 }

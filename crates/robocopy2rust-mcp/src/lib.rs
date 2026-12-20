@@ -5,7 +5,7 @@ mod rollback;
 mod tools;
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub use guap_mcp::PolicyMode;
@@ -13,7 +13,8 @@ use guap_mcp::{JsonRpcError, MAX_JSONRPC_LINE_BYTES, PolicyGate, RollbackSnapsho
 pub use manifest::get_tools_manifest;
 use manifest::{tool_input_schema, tool_is_known};
 use robocopy2rust_core::{RobocopyJob, parse_command_line};
-use rollback::{IssuedSnapshotRegistry, dispatch_rollback, profile_store_from_args};
+pub use rollback::IssuedSnapshotRegistry;
+use rollback::{dispatch_rollback, profile_store_from_args};
 use serde_json::{Value, json};
 pub use tools::call_tool;
 use tools::{build_mutating_preview, resolve_raw_job_from_args};
@@ -164,8 +165,16 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
 }
 
 pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Option<Value> {
+    handle_jsonrpc_request_with_policy_and_registry(req, policy, default_issued_snapshots())
+}
+
+pub fn handle_jsonrpc_request_with_policy_and_registry(
+    req: &Value,
+    policy: PolicyMode,
+    registry: &IssuedSnapshotRegistry,
+) -> Option<Value> {
     let gate = PolicyGate::new(policy);
-    handle_jsonrpc_request_with_gate(req, &gate)
+    handle_jsonrpc_request_with_gate_and_registry(req, &gate, registry)
 }
 
 pub fn handle_jsonrpc_request_with_gate(req: &Value, gate: &PolicyGate) -> Option<Value> {
@@ -402,9 +411,9 @@ fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
     gate: &PolicyGate,
+    registry: &IssuedSnapshotRegistry,
     max_line_bytes: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let registry = IssuedSnapshotRegistry::default();
     loop {
         let line = match read_bounded_line(&mut reader, max_line_bytes) {
             Ok(BoundedLine::Eof) => break,
@@ -432,7 +441,7 @@ fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
         }
         match serde_json::from_str::<Value>(trimmed) {
             Ok(req) => {
-                if let Some(resp) = handle_jsonrpc_request_with_gate_and_registry(&req, gate, &registry) {
+                if let Some(resp) = handle_jsonrpc_request_with_gate_and_registry(&req, gate, registry) {
                     let out = serde_json::to_string(&resp)?;
                     writeln!(writer, "{out}")?;
                     writer.flush()?;
@@ -481,16 +490,28 @@ pub fn run_stdio_server() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn run_stdio_server_with_policy(policy: PolicyMode) -> Result<(), Box<dyn std::error::Error>> {
+    serve_stdio_with_rollback_dir(policy, None)
+}
+
+pub fn serve_stdio_with_rollback_dir(
+    policy: PolicyMode,
+    rollback_dir: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = match rollback_dir {
+        Some(dir) => IssuedSnapshotRegistry::with_dir(dir)?,
+        None => IssuedSnapshotRegistry::default(),
+    };
     info!(
         server = SERVER_NAME,
         version = SERVER_VERSION,
         ?policy,
+        has_rollback_dir = rollback_dir.is_some(),
         "Starting robocopy2rust MCP stdio server"
     );
     let gate = PolicyGate::new(policy);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    serve_reader_writer_with_limit(stdin.lock(), stdout.lock(), &gate, MAX_JSONRPC_LINE_BYTES)
+    serve_reader_writer_with_limit(stdin.lock(), stdout.lock(), &gate, &registry, MAX_JSONRPC_LINE_BYTES)
 }
 
 #[cfg(test)]
@@ -2129,10 +2150,12 @@ mod tests {
             "x".repeat(256)
         );
         let mut out_buf = Vec::new();
+        let registry = IssuedSnapshotRegistry::default();
         serve_reader_writer_with_limit(
             std::io::Cursor::new(input.as_bytes()),
             &mut out_buf,
             &PolicyGate::new(PolicyMode::ReadOnlyOnly),
+            &registry,
             128,
         )
         .unwrap();
@@ -2161,5 +2184,202 @@ mod tests {
                 .unwrap()
                 .contains("out of i32 range")
         );
+    }
+
+    #[test]
+    fn persistent_rollback_dir_cross_instance_consume_replay_and_tamper() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rollback_dir = tmp.path().join("rollback");
+        let store_dir = tmp.path().join("profiles");
+        let store_str = store_dir.display().to_string();
+
+        // Registry A saves a profile and persists the issued rollback receipt to disk.
+        let reg_a = IssuedSnapshotRegistry::with_dir(&rollback_dir).unwrap();
+        let save_resp = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 900,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "CrossProc",
+                        "description": "v1",
+                        "job": { "source": "C:\\Src", "destination": "D:\\Dst" },
+                        "store_dir": store_str,
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+            &reg_a,
+        )
+        .unwrap();
+        let save_payload = parse_result_json(&save_resp);
+        let snap: RollbackSnapshot = serde_json::from_value(save_payload["rollback_snapshot"].clone()).unwrap();
+        assert!(snap.restorable);
+
+        let receipt_path = rollback_dir.join(format!("{}.rollback.json", snap.snapshot_id));
+        assert!(receipt_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&rollback_dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&receipt_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // Fresh Registry B pointing at the same rollback_dir handles verification & consumption.
+        let reg_b = IssuedSnapshotRegistry::with_dir(&rollback_dir).unwrap();
+
+        // Tampered snapshot on B fails with -32003 and leaves the valid receipt intact.
+        let mut tampered = snap.clone();
+        tampered.before_state["name"] = json!("Tampered");
+        let tampered_err = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "guap/rollback",
+                "params": { "snapshot": tampered, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+            &reg_b,
+        )
+        .unwrap();
+        assert_eq!(tampered_err["error"]["code"], json!(-32003));
+        assert!(receipt_path.is_file());
+        assert!(
+            ProfileStore::with_dir(&store_dir)
+                .find_profile("CrossProc")
+                .unwrap()
+                .is_some()
+        );
+
+        // Legitimate snapshot on B succeeds and deletes both the receipt file and saved profile.
+        let rb_ok = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+            &reg_b,
+        )
+        .unwrap();
+        assert_eq!(rb_ok["result"]["structuredContent"]["rolled_back"], json!(true));
+        assert!(!receipt_path.exists());
+        assert!(
+            ProfileStore::with_dir(&store_dir)
+                .find_profile("CrossProc")
+                .unwrap()
+                .is_none()
+        );
+
+        // Second live replay on B fails with -32003.
+        let replay_b = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 903,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+            &reg_b,
+        )
+        .unwrap();
+        assert_eq!(replay_b["error"]["code"], json!(-32003));
+
+        // Registry A also cannot replay after B unlinked the on-disk receipt.
+        let replay_a = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 904,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+            &reg_a,
+        )
+        .unwrap();
+        assert_eq!(replay_a["error"]["code"], json!(-32003));
+    }
+
+    #[test]
+    fn dry_run_preview_does_not_write_to_rollback_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rollback_dir = tmp.path().join("rollback");
+        let store_dir = tmp.path().join("profiles");
+        let log_path = sample_robocopy_log(tmp.path());
+        let reg = IssuedSnapshotRegistry::with_dir(&rollback_dir).unwrap();
+
+        let prof_preview = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 910,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "DryRunOnly",
+                        "store_dir": store_dir.display().to_string(),
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+            &reg,
+        )
+        .unwrap();
+        let prof_payload = parse_result_json(&prof_preview);
+        assert_eq!(prof_payload["rollback_snapshot"]["restorable"], json!(true));
+        assert_eq!(std::fs::read_dir(&rollback_dir).unwrap().count(), 0);
+        assert!(!store_dir.exists());
+
+        let fresh_out = tmp.path().join("fresh.html");
+        let report_preview = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 911,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_path.display().to_string(),
+                        "output": fresh_out.display().to_string(),
+                        "format": "html",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+            &reg,
+        )
+        .unwrap();
+        let report_payload = parse_result_json(&report_preview);
+        let dry_snap: RollbackSnapshot = serde_json::from_value(report_payload["rollback_snapshot"].clone()).unwrap();
+        assert!(dry_snap.restorable);
+        assert_eq!(std::fs::read_dir(&rollback_dir).unwrap().count(), 0);
+
+        let reg_fresh = IssuedSnapshotRegistry::with_dir(&rollback_dir).unwrap();
+        let replay_err = handle_jsonrpc_request_with_policy_and_registry(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 912,
+                "method": "guap/rollback",
+                "params": { "snapshot": dry_snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+            &reg_fresh,
+        )
+        .unwrap();
+        assert_eq!(replay_err["error"]["code"], json!(-32003));
     }
 }
