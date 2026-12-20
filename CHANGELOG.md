@@ -8,6 +8,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 ## [Unreleased]
 
 ### Added & Changed
+- **MSRV Alignment (`1.92`)**: Aligned declared `rust-version` and current docs from `1.89` to `1.92` to match resolved `rfd 0.18.0` (`rust-version = "1.92"`).
 - **MCP Pre-Execution Schema Validation & `guap/rollback` (`robocopy2rust-mcp`)**:
   - Advertises `capabilities.experimental.guapRollback = true` in `initialize` while preserving the exact 9-tool surface (`6` read-only + `3` mutating).
   - Enforces `PolicyGate` (`-32003` policy denial) before `guap_mcp::validate_against_schema` (`-32602` invalid params) on `tools/call`, and aligns `inputSchema` definitions (`command`/`days` on `robocopy2rust_build_command`, `file_specs`/`dry_run` on `robocopy2rust_dry_run`, `file_specs` on `robocopy2rust_run`, and `command`/`preset`/`source`/`destination`/`file_specs` on `robocopy2rust_report`).
