@@ -279,7 +279,7 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 run_job_blocking(&job, None, &CancelToken::new()).map_err(|e| e.to_string())?
             };
 
-            let (_, snapshot) = build_report_snapshot(format, fmt_str, Path::new(out_str))?;
+            let (_, snapshot) = build_report_snapshot(format, fmt_str, Path::new(out_str), false)?;
             let written = write_report(&result, format, Path::new(out_str)).map_err(|e| e.to_string())?;
             Ok(json!({
                 "status": "success",
@@ -320,7 +320,7 @@ pub(crate) fn build_mutating_preview(tool_name: &str, exec_args: &Value) -> Resu
             let out_str = exec_args["output"].as_str().ok_or("Missing required string 'output'")?;
             let fmt_str = exec_args["format"].as_str().unwrap_or("html");
             let format = ReportFormat::parse(fmt_str).map_err(|e| e.to_string())?;
-            let (planned_files, snapshot) = build_report_snapshot(format, fmt_str, Path::new(out_str))?;
+            let (planned_files, snapshot) = build_report_snapshot(format, fmt_str, Path::new(out_str), true)?;
             Ok(json!({
                 "dry_run": true,
                 "tool": tool_name,

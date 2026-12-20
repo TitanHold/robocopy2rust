@@ -1562,7 +1562,12 @@ mod tests {
         )
         .unwrap();
         let preview_payload = parse_result_json(&dry_preview);
-        assert_eq!(preview_payload["rollback_snapshot"]["restorable"], json!(true));
+        assert_eq!(preview_payload["rollback_snapshot"]["restorable"], json!(false));
+        assert_eq!(
+            preview_payload["rollback_snapshot"]["before_state"]["files"][0]["existed_before"],
+            json!(true)
+        );
+        assert!(preview_payload["rollback_snapshot"]["before_state"]["files"][0]["prior_bytes_hex"].is_null());
         assert_eq!(std::fs::read(&single_out).unwrap(), b"<html>prior content</html>");
 
         let single_live = handle_jsonrpc_request_with_policy(
@@ -1710,6 +1715,117 @@ mod tests {
         .unwrap();
         let huge_payload = parse_result_json(&huge_preview);
         assert_eq!(huge_payload["rollback_snapshot"]["restorable"], json!(false));
+        assert!(huge_payload["rollback_snapshot"]["before_state"]["files"][0]["prior_bytes_hex"].is_null());
+    }
+
+    #[test]
+    fn dry_run_report_preview_never_reads_existing_target_file_bytes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let log_path = sample_robocopy_log(tmp.path());
+        let log_str = log_path.display().to_string();
+
+        let secret = b"ROBOCOPY_SECRET_REPORT_BYTES_1234";
+        let secret_hex = robocopy2rust_core::encode_hex_lower(secret);
+        let existing_out = tmp.path().join("existing.html");
+        std::fs::write(&existing_out, secret).unwrap();
+
+        let single_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 801,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_str,
+                        "output": existing_out.display().to_string(),
+                        "format": "html",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(single_resp["result"]["isError"], json!(false));
+        let single_text = single_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!single_text.contains(&secret_hex));
+        assert!(!single_text.contains("ROBOCOPY_SECRET_REPORT_BYTES_1234"));
+        let single_payload: Value = serde_json::from_str(single_text).unwrap();
+        assert_eq!(single_payload["rollback_snapshot"]["restorable"], json!(false));
+        assert_eq!(
+            single_payload["rollback_snapshot"]["before_state"]["files"][0]["existed_before"],
+            json!(true)
+        );
+        assert!(single_payload["rollback_snapshot"]["before_state"]["files"][0]["prior_bytes_hex"].is_null());
+
+        let bundle_dir = tmp.path().join("bundle");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        let bundle_secret = b"ROBOCOPY_SECRET_BUNDLE_5678";
+        let bundle_secret_hex = robocopy2rust_core::encode_hex_lower(bundle_secret);
+        let existing_json = bundle_dir.join("case.json");
+        std::fs::write(&existing_json, bundle_secret).unwrap();
+
+        let all_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 802,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_str,
+                        "output": bundle_dir.join("case.html").display().to_string(),
+                        "format": "all",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        assert_eq!(all_resp["result"]["isError"], json!(false));
+        let all_text = all_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!all_text.contains(&bundle_secret_hex));
+        let all_payload: Value = serde_json::from_str(all_text).unwrap();
+        assert_eq!(all_payload["rollback_snapshot"]["restorable"], json!(false));
+        let files = all_payload["rollback_snapshot"]["before_state"]["files"]
+            .as_array()
+            .unwrap();
+        assert_eq!(files.len(), 4);
+        for f in files {
+            assert!(f["prior_bytes_hex"].is_null());
+            let is_existing = f["path"].as_str() == Some(&existing_json.display().to_string());
+            assert_eq!(f["existed_before"], json!(is_existing));
+        }
+
+        // Non-existent target stays restorable=true
+        let fresh_out = tmp.path().join("fresh.html");
+        let fresh_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 803,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_str,
+                        "output": fresh_out.display().to_string(),
+                        "format": "html",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::DryRunOnly,
+        )
+        .unwrap();
+        let fresh_payload = parse_result_json(&fresh_resp);
+        assert_eq!(fresh_payload["rollback_snapshot"]["restorable"], json!(true));
+        assert_eq!(
+            fresh_payload["rollback_snapshot"]["before_state"]["files"][0]["existed_before"],
+            json!(false)
+        );
+        assert!(fresh_payload["rollback_snapshot"]["before_state"]["files"][0]["prior_bytes_hex"].is_null());
     }
 
     #[test]
