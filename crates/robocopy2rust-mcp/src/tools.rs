@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::rollback::{build_profiles_snapshot, build_report_snapshot, profile_store_from_args};
 
-fn resolve_raw_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
+pub(crate) fn resolve_raw_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
     let mut job = if args.get("job").is_some_and(Value::is_object) {
         serde_json::from_value::<RobocopyJob>(args["job"].clone()).map_err(|e| format!("Invalid job JSON: {e}"))?
     } else if let Some(cmd) = args["command"].as_str() {
@@ -163,7 +163,8 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             }))
         }
         "robocopy2rust_decode_exit_code" => {
-            let code = args["code"].as_i64().ok_or("Missing required integer 'code'")? as i32;
+            let raw_code = args["code"].as_i64().ok_or("Missing required integer 'code'")?;
+            let code = i32::try_from(raw_code).map_err(|_| format!("Exit code {raw_code} is out of i32 range"))?;
             let info = decode_exit_code(code);
             serde_json::to_value(info).map_err(|e| e.to_string())
         }

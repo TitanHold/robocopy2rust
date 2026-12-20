@@ -5,20 +5,112 @@ mod rollback;
 mod tools;
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 pub use guap_mcp::PolicyMode;
-use guap_mcp::{JsonRpcError, PolicyGate, validate_against_schema};
+use guap_mcp::{JsonRpcError, MAX_JSONRPC_LINE_BYTES, PolicyGate, RollbackSnapshot, validate_against_schema};
 pub use manifest::get_tools_manifest;
 use manifest::{tool_input_schema, tool_is_known};
-use rollback::dispatch_rollback;
+use robocopy2rust_core::{RobocopyJob, parse_command_line};
+use rollback::{IssuedSnapshotRegistry, dispatch_rollback, profile_store_from_args};
 use serde_json::{Value, json};
-use tools::build_mutating_preview;
 pub use tools::call_tool;
+use tools::{build_mutating_preview, resolve_raw_job_from_args};
 use tracing::{debug, error, info};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "robocopy2rust-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn default_issued_snapshots() -> &'static IssuedSnapshotRegistry {
+    static REGISTRY: OnceLock<IssuedSnapshotRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(IssuedSnapshotRegistry::default)
+}
+
+/// Registers a trusted server-side [`RollbackSnapshot`] (for example, reloaded from a
+/// verified [`guap_mcp::RollbackStore`]) so live `guap/rollback` calls via the stateless
+/// `handle_jsonrpc_request*` entrypoints may authenticate it.
+pub fn register_issued_snapshot(snapshot: RollbackSnapshot) {
+    default_issued_snapshots().register(snapshot);
+}
+
+fn collect_tool_write_paths(tool_name: &str, args: &Value) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut push_nonempty = |raw: &str| {
+        let t = raw.trim();
+        if !t.is_empty() {
+            paths.push(PathBuf::from(t));
+        }
+    };
+    match tool_name {
+        "robocopy2rust_report" => {
+            if let Some(out) = args["output"].as_str() {
+                push_nonempty(out);
+            }
+        }
+        "robocopy2rust_profiles" => {
+            if matches!(args["action"].as_str(), Some("save" | "delete")) {
+                let store = profile_store_from_args(args);
+                paths.push(store.root_dir().to_path_buf());
+                paths.push(store.profiles_path());
+            }
+        }
+        "robocopy2rust_run" => {
+            if let Some(dst) = args["destination"].as_str() {
+                push_nonempty(dst);
+            }
+            if let Ok(resolved) = resolve_raw_job_from_args(args) {
+                push_nonempty(&resolved.destination);
+                if resolved.copy.move_files || resolved.copy.move_files_and_dirs {
+                    push_nonempty(&resolved.source);
+                }
+                if let Some(ref log_path) = resolved.logging.log_path {
+                    push_nonempty(log_path);
+                }
+                if let Some(ref save_job) = resolved.job_files.save_job {
+                    push_nonempty(save_job);
+                }
+            } else {
+                if let Some(cmd) = args["command"].as_str() {
+                    let parsed = parse_command_line(cmd).job;
+                    push_nonempty(&parsed.destination);
+                    if parsed.copy.move_files || parsed.copy.move_files_and_dirs {
+                        push_nonempty(&parsed.source);
+                        if let Some(src) = args["source"].as_str() {
+                            push_nonempty(src);
+                        }
+                    }
+                    if let Some(ref log_path) = parsed.logging.log_path {
+                        push_nonempty(log_path);
+                    }
+                    if let Some(ref save_job) = parsed.job_files.save_job {
+                        push_nonempty(save_job);
+                    }
+                }
+                if let Some(job_obj) = args.get("job").filter(|v| v.is_object())
+                    && let Ok(job) = serde_json::from_value::<RobocopyJob>(job_obj.clone())
+                {
+                    push_nonempty(&job.destination);
+                    if job.copy.move_files || job.copy.move_files_and_dirs {
+                        push_nonempty(&job.source);
+                        if let Some(src) = args["source"].as_str() {
+                            push_nonempty(src);
+                        }
+                    }
+                    if let Some(ref log_path) = job.logging.log_path {
+                        push_nonempty(log_path);
+                    }
+                    if let Some(ref save_job) = job.job_files.save_job {
+                        push_nonempty(save_job);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    paths
+}
 
 fn enforce_policy_with_gate(tool_name: &str, args: &Value, gate: &PolicyGate) -> Result<(), JsonRpcError> {
     let is_mutating_call = match tool_name {
@@ -77,6 +169,14 @@ pub fn handle_jsonrpc_request_with_policy(req: &Value, policy: PolicyMode) -> Op
 }
 
 pub fn handle_jsonrpc_request_with_gate(req: &Value, gate: &PolicyGate) -> Option<Value> {
+    handle_jsonrpc_request_with_gate_and_registry(req, gate, default_issued_snapshots())
+}
+
+fn handle_jsonrpc_request_with_gate_and_registry(
+    req: &Value,
+    gate: &PolicyGate,
+    registry: &IssuedSnapshotRegistry,
+) -> Option<Value> {
     let has_id = req.as_object().is_some_and(|o| o.contains_key("id"));
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
@@ -158,6 +258,16 @@ pub fn handle_jsonrpc_request_with_gate(req: &Value, gate: &PolicyGate) -> Optio
                     "error": rpc_err
                 }));
             }
+            if !gate.protected_roots().is_empty() {
+                let write_paths = collect_tool_write_paths(tool_name, args);
+                if let Err(rpc_err) = gate.validate_write_paths(&write_paths) {
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": rpc_err
+                    }));
+                }
+            }
             if let Some(schema) = tool_input_schema(tool_name)
                 && let Err(err) = validate_against_schema(&schema, args)
             {
@@ -183,7 +293,12 @@ pub fn handle_jsonrpc_request_with_gate(req: &Value, gate: &PolicyGate) -> Optio
                 call_tool(tool_name, &exec_args)
             };
             let (text, is_err) = match call_res {
-                Ok(val) => (serde_json::to_string_pretty(&val).unwrap_or_default(), false),
+                Ok(val) => {
+                    if !dry_run {
+                        registry.capture_from_result(&val);
+                    }
+                    (serde_json::to_string_pretty(&val).unwrap_or_default(), false)
+                }
                 Err(msg) => (msg, true),
             };
             Some(json!({
@@ -200,7 +315,7 @@ pub fn handle_jsonrpc_request_with_gate(req: &Value, gate: &PolicyGate) -> Optio
                 return None;
             }
             let params = req.get("params").unwrap_or(&Value::Null);
-            match dispatch_rollback(params, gate) {
+            match dispatch_rollback(params, gate, registry) {
                 Ok(val) => {
                     let text = serde_json::to_string_pretty(&val).unwrap_or_default();
                     Some(json!({
@@ -233,7 +348,120 @@ pub fn handle_jsonrpc_request_with_gate(req: &Value, gate: &PolicyGate) -> Optio
     }
 }
 
+enum BoundedLine {
+    Eof,
+    TooLong,
+    Line(String),
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<BoundedLine> {
+    let mut buf = Vec::new();
+    let mut exceeded = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() && !exceeded {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk = &available[..pos];
+            if !exceeded {
+                if buf.len() + chunk.len() > max_bytes {
+                    exceeded = true;
+                } else {
+                    buf.extend_from_slice(chunk);
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        } else {
+            let len = available.len();
+            if !exceeded {
+                if buf.len() + len > max_bytes {
+                    exceeded = true;
+                } else {
+                    buf.extend_from_slice(available);
+                }
+            }
+            reader.consume(len);
+        }
+    }
+    if exceeded {
+        return Ok(BoundedLine::TooLong);
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    let line = String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(BoundedLine::Line(line))
+}
+
+fn serve_reader_writer_with_limit<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    gate: &PolicyGate,
+    max_line_bytes: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = IssuedSnapshotRegistry::default();
+    loop {
+        let line = match read_bounded_line(&mut reader, max_line_bytes) {
+            Ok(BoundedLine::Eof) => break,
+            Ok(BoundedLine::TooLong) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": JsonRpcError::invalid_request(format!(
+                        "JSON-RPC request line exceeds maximum allowed length of {max_line_bytes} bytes"
+                    ))
+                });
+                writeln!(writer, "{}", serde_json::to_string(&err_resp)?)?;
+                writer.flush()?;
+                continue;
+            }
+            Ok(BoundedLine::Line(l)) => l,
+            Err(e) => {
+                error!(error = %e, "Failed reading MCP stdin line");
+                break;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(req) => {
+                if let Some(resp) = handle_jsonrpc_request_with_gate_and_registry(&req, gate, &registry) {
+                    let out = serde_json::to_string(&resp)?;
+                    writeln!(writer, "{out}")?;
+                    writer.flush()?;
+                }
+            }
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                writeln!(writer, "{}", serde_json::to_string(&err_resp)?)?;
+                writer.flush()?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn handle_line(line: &str) -> Option<Value> {
+    if line.len() > MAX_JSONRPC_LINE_BYTES {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": JsonRpcError::invalid_request(format!(
+                "JSON-RPC request line exceeds maximum allowed length of {MAX_JSONRPC_LINE_BYTES} bytes"
+            ))
+        }));
+    }
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -259,42 +487,10 @@ pub fn run_stdio_server_with_policy(policy: PolicyMode) -> Result<(), Box<dyn st
         ?policy,
         "Starting robocopy2rust MCP stdio server"
     );
+    let gate = PolicyGate::new(policy);
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-
-    for line_res in stdin.lock().lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(e) => {
-                error!(error = %e, "Failed reading MCP stdin line");
-                break;
-            }
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Value>(trimmed) {
-            Ok(req) => {
-                if let Some(resp) = handle_jsonrpc_request_with_policy(&req, policy) {
-                    let out = serde_json::to_string(&resp)?;
-                    writeln!(stdout, "{out}")?;
-                    stdout.flush()?;
-                }
-            }
-            Err(e) => {
-                let err_resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
-                });
-                writeln!(stdout, "{}", serde_json::to_string(&err_resp)?)?;
-                stdout.flush()?;
-            }
-        }
-    }
-
-    Ok(())
+    let stdout = std::io::stdout();
+    serve_reader_writer_with_limit(stdin.lock(), stdout.lock(), &gate, MAX_JSONRPC_LINE_BYTES)
 }
 
 #[cfg(test)]
@@ -1514,5 +1710,304 @@ mod tests {
         .unwrap();
         let huge_payload = parse_result_json(&huge_preview);
         assert_eq!(huge_payload["rollback_snapshot"]["restorable"], json!(false));
+    }
+
+    #[test]
+    fn rollback_rejects_forged_tampered_dry_run_and_replayed_snapshots() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let victim = tmp.path().join("victim.txt");
+        std::fs::write(&victim, b"original-secret").unwrap();
+        let forged_target = tmp.path().join("arbitrary_write.txt");
+
+        // 1. Forged snapshot attempting arbitrary file write must be rejected with -32003
+        let forged_write = RollbackSnapshot::new(
+            "robocopy2rust_report",
+            forged_target.display().to_string(),
+            json!({
+                "format": "html",
+                "output": forged_target.display().to_string(),
+                "bundle_dir": null,
+                "bundle_dir_existed": true,
+                "files": [{
+                    "path": forged_target.display().to_string(),
+                    "existed_before": true,
+                    "prior_bytes_hex": "70776e6564",
+                    "oversized": false
+                }]
+            }),
+            "forged write",
+            true,
+        );
+        let write_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 600,
+                "method": "guap/rollback",
+                "params": { "snapshot": forged_write, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(write_err["error"]["code"], json!(-32003));
+        assert!(!forged_target.exists(), "forged rollback must not write arbitrary file");
+
+        // 2. Forged snapshot attempting arbitrary file deletion must be rejected with -32003
+        let forged_delete = RollbackSnapshot::new(
+            "robocopy2rust_report",
+            victim.display().to_string(),
+            json!({
+                "format": "html",
+                "output": victim.display().to_string(),
+                "bundle_dir": null,
+                "bundle_dir_existed": true,
+                "files": [{
+                    "path": victim.display().to_string(),
+                    "existed_before": false,
+                    "prior_bytes_hex": null,
+                    "oversized": false
+                }]
+            }),
+            "forged delete",
+            true,
+        );
+        let del_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 601,
+                "method": "guap/rollback",
+                "params": { "snapshot": forged_delete, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(del_err["error"]["code"], json!(-32003));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"original-secret");
+
+        // 3. Dry-run preview snapshot must NOT be accepted for live rollback
+        let log_path = sample_robocopy_log(tmp.path());
+        let dry_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 602,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_path.display().to_string(),
+                        "output": victim.display().to_string(),
+                        "format": "html",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let dry_snap: RollbackSnapshot =
+            serde_json::from_value(parse_result_json(&dry_resp)["rollback_snapshot"].clone()).unwrap();
+        let dry_replay = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 603,
+                "method": "guap/rollback",
+                "params": { "snapshot": dry_snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(dry_replay["error"]["code"], json!(-32003));
+
+        // 4. Live snapshot: tampered version rejected (-32003), genuine version succeeds once, replay rejected (-32003)
+        let report_file = tmp.path().join("legit.html");
+        std::fs::write(&report_file, b"v1").unwrap();
+        let live_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 604,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_path.display().to_string(),
+                        "output": report_file.display().to_string(),
+                        "format": "html",
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let live_snap: RollbackSnapshot =
+            serde_json::from_value(parse_result_json(&live_resp)["rollback_snapshot"].clone()).unwrap();
+
+        let mut tampered = live_snap.clone();
+        tampered.before_state["files"][0]["prior_bytes_hex"] = json!("deadbeef");
+        let tampered_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 605,
+                "method": "guap/rollback",
+                "params": { "snapshot": tampered, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(tampered_err["error"]["code"], json!(-32003));
+        assert_ne!(std::fs::read(&report_file).unwrap(), b"\xde\xad\xbe\xef");
+
+        let legit_rb = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 606,
+                "method": "guap/rollback",
+                "params": { "snapshot": live_snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(legit_rb["result"]["structuredContent"]["rolled_back"], json!(true));
+        assert_eq!(std::fs::read(&report_file).unwrap(), b"v1");
+
+        // Replaying the consumed snapshot must fail with -32003
+        std::fs::write(&report_file, b"v2").unwrap();
+        let replay_err = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 607,
+                "method": "guap/rollback",
+                "params": { "snapshot": live_snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(replay_err["error"]["code"], json!(-32003));
+        assert_eq!(std::fs::read(&report_file).unwrap(), b"v2");
+    }
+
+    #[test]
+    fn tools_call_enforces_protected_roots_bounded_lines_and_exit_code_range() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let evidence = tmp.path().join("evidence");
+        std::fs::create_dir_all(&evidence).unwrap();
+        let gate = PolicyGate::new(PolicyMode::AllowMutating).with_protected_roots(vec![evidence.clone()]);
+
+        // Mutating tools/call writing inside protected evidence root must be denied with -32003
+        let report_in_evidence = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 700,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "output": evidence.join("out.html").display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(report_in_evidence["error"]["code"], json!(-32003));
+
+        let profile_in_evidence = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 701,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_profiles",
+                    "arguments": {
+                        "action": "save",
+                        "name": "ev_job",
+                        "store_dir": evidence.display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(profile_in_evidence["error"]["code"], json!(-32003));
+
+        let run_in_evidence = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 702,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "source": tmp.path().display().to_string(),
+                        "destination": evidence.join("dest").display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(run_in_evidence["error"]["code"], json!(-32003));
+
+        // Move command with source overridden to a protected evidence root must also be denied with -32003
+        let move_from_evidence = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 704,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "command": "robocopy C:\\Placeholder D:\\Out /MOV",
+                        "source": evidence.display().to_string(),
+                        "destination": tmp.path().join("out").display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(move_from_evidence["error"]["code"], json!(-32003));
+
+        // Oversized JSON-RPC line is rejected with -32600 while next line still succeeds
+        let input = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{}\"}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}}\n",
+            "x".repeat(256)
+        );
+        let mut out_buf = Vec::new();
+        serve_reader_writer_with_limit(
+            std::io::Cursor::new(input.as_bytes()),
+            &mut out_buf,
+            &PolicyGate::new(PolicyMode::ReadOnlyOnly),
+            128,
+        )
+        .unwrap();
+        let out_str = String::from_utf8(out_buf).unwrap();
+        let lines: Vec<Value> = out_str.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], json!(-32600));
+        assert_eq!(lines[1]["id"], json!(2));
+        assert_eq!(lines[1]["result"], json!({}));
+
+        // Out-of-i32-range exit code must return an error instead of truncating 2^32 -> 0 (Success)
+        let overflow = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 703,
+            "method": "tools/call",
+            "params": {
+                "name": "robocopy2rust_decode_exit_code",
+                "arguments": { "code": 4_294_967_296_i64 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(overflow["result"]["isError"], json!(true));
+        assert!(
+            overflow["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("out of i32 range")
+        );
     }
 }

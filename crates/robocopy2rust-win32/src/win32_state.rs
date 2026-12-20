@@ -2,10 +2,23 @@ use robocopy2rust_core::{
     JobPreset, ProfileStore, RobocopyJob, RunHistoryEntry, SavedProfile, ValidationFinding, ValidationSeverity,
     builtin_presets, format_command_line, parse_rcj, quote_windows_arg, tokenize_windows_cmdline, validate_job,
 };
+use robocopy2rust_report::ReportFormat;
 use robocopy2rust_runner::{
     CancelToken, EnvironmentInfo, FileActionKind, FileActionRecord, RunResult, RunSummary, detect_environment,
 };
 use std::collections::VecDeque;
+
+pub fn report_save_dialog_spec(fmt: ReportFormat) -> (&'static str, &'static str, &'static str, &'static str) {
+    match fmt {
+        ReportFormat::Html | ReportFormat::All => {
+            ("robocopy2rust_report.html", "html", "HTML Report (*.html)", "*.html")
+        }
+        ReportFormat::Json => ("robocopy2rust_report.json", "json", "JSON Report (*.json)", "*.json"),
+        ReportFormat::Markdown => ("robocopy2rust_report.md", "md", "Markdown Report (*.md)", "*.md"),
+        ReportFormat::Csv => ("robocopy2rust_report.csv", "csv", "CSV Report (*.csv)", "*.csv"),
+        ReportFormat::Tsv => ("robocopy2rust_report.tsv", "tsv", "TSV Report (*.tsv)", "*.tsv"),
+    }
+}
 
 pub const MAX_LOG_LINES: usize = 25_000;
 pub const MAX_RCJ_BYTES: u64 = 4 * 1024 * 1024;
@@ -263,5 +276,29 @@ mod tests {
         assert_eq!(st.job.destination, r"D:\Backups\Projects");
         assert!(st.job.copy.mirror);
         assert!(st.cached_command.contains("/MIR"));
+    }
+
+    #[test]
+    fn report_save_dialog_spec_matches_each_format() {
+        assert_eq!(
+            report_save_dialog_spec(ReportFormat::Html),
+            ("robocopy2rust_report.html", "html", "HTML Report (*.html)", "*.html")
+        );
+        assert_eq!(
+            report_save_dialog_spec(ReportFormat::Json),
+            ("robocopy2rust_report.json", "json", "JSON Report (*.json)", "*.json")
+        );
+        assert_eq!(
+            report_save_dialog_spec(ReportFormat::Markdown),
+            ("robocopy2rust_report.md", "md", "Markdown Report (*.md)", "*.md")
+        );
+        assert_eq!(
+            report_save_dialog_spec(ReportFormat::Csv),
+            ("robocopy2rust_report.csv", "csv", "CSV Report (*.csv)", "*.csv")
+        );
+        assert_eq!(
+            report_save_dialog_spec(ReportFormat::Tsv),
+            ("robocopy2rust_report.tsv", "tsv", "TSV Report (*.tsv)", "*.tsv")
+        );
     }
 }

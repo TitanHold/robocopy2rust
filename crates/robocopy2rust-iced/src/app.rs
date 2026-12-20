@@ -1280,10 +1280,10 @@ impl App {
             Message::StartBatchQueue(dry_run) => {
                 if !self.is_running && !self.batch_items.is_empty() {
                     if !dry_run
-                        && let Some(first_destr) = self.batch_items.iter().find_map(|item| {
-                            (!matches!(item.status, BatchItemStatus::Succeeded(_)) && item.job.has_destructive_flags())
-                                .then(|| item.job.clone())
-                        })
+                        && let Some(first_destr) = self
+                            .batch_items
+                            .iter()
+                            .find_map(|item| item.job.has_destructive_flags().then(|| item.job.clone()))
                     {
                         self.pending_destructive_batch = true;
                         self.pending_destructive_job = Some(first_destr);
@@ -1666,5 +1666,26 @@ mod tests {
         assert_eq!(app.batch_items.len(), 2);
         let _ = app.update(Message::RemoveQueueItem(0));
         assert_eq!(app.batch_items.len(), 1);
+    }
+
+    #[test]
+    fn rerunning_succeeded_destructive_batch_queue_still_requires_confirmation() {
+        let (mut app, _) = App::new(LaunchArgs {
+            source: Some(r"C:\Work".to_string()),
+            dest: Some(r"D:\MirrorWork".to_string()),
+            ..Default::default()
+        });
+        let mirror_idx = app.presets.iter().position(|p| p.id == "exact-mirror").unwrap();
+        let _ = app.update(Message::ApplyPreset(mirror_idx));
+        let _ = app.update(Message::AddCurrentToQueue);
+
+        // Simulate a prior successful run of the destructive batch item
+        app.batch_items[0].status = BatchItemStatus::Succeeded(0);
+
+        // Re-running the live batch queue resets all items and must still prompt for confirmation
+        let _ = app.update(Message::StartBatchQueue(false));
+        assert_eq!(app.active_modal, ActiveModal::ConfirmDestructive);
+        assert!(app.pending_destructive_batch);
+        assert!(!app.is_running);
     }
 }
