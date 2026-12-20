@@ -15,6 +15,7 @@ use tracing::error;
 use crate::manifest::tool_is_known;
 
 pub(crate) const MAX_ROLLBACK_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ROLLBACK_RECEIPT_BYTES: usize = 10 * 1024 * 1024;
 const ROLLBACK_FILE_SUFFIX: &str = ".rollback.json";
 const MAX_SNAPSHOT_ID_LEN: usize = 128;
 
@@ -142,12 +143,12 @@ fn read_snapshot_file_bounded(path: &Path, snapshot_id: &str) -> Result<Rollback
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(unissued_snapshot_error(snapshot_id));
     }
-    if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+    if meta.len() > MAX_ROLLBACK_RECEIPT_BYTES as u64 {
         return Err(unissued_snapshot_error(snapshot_id));
     }
     let file = fs::File::open(path).map_err(|_| unissued_snapshot_error(snapshot_id))?;
     let file_meta = file.metadata().map_err(|_| unissued_snapshot_error(snapshot_id))?;
-    if !file_meta.file_type().is_file() || file_meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+    if !file_meta.file_type().is_file() || file_meta.len() > MAX_ROLLBACK_RECEIPT_BYTES as u64 {
         return Err(unissued_snapshot_error(snapshot_id));
     }
     #[cfg(unix)]
@@ -158,10 +159,10 @@ fn read_snapshot_file_bounded(path: &Path, snapshot_id: &str) -> Result<Rollback
         }
     }
     let mut bytes = Vec::new();
-    file.take((MAX_ROLLBACK_FILE_BYTES as u64) + 1)
+    file.take((MAX_ROLLBACK_RECEIPT_BYTES as u64) + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| unissued_snapshot_error(snapshot_id))?;
-    if bytes.len() > MAX_ROLLBACK_FILE_BYTES {
+    if bytes.len() > MAX_ROLLBACK_RECEIPT_BYTES {
         return Err(unissued_snapshot_error(snapshot_id));
     }
     serde_json::from_slice(&bytes).map_err(|_| unissued_snapshot_error(snapshot_id))
@@ -205,6 +206,12 @@ impl IssuedSnapshotRegistry {
         let mut guard = self.snapshots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(ref dir) = self.storage_dir {
             let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
+            if bytes.len() > MAX_ROLLBACK_RECEIPT_BYTES {
+                return Err(format!(
+                    "rollback snapshot '{}' exceeds {} byte limit",
+                    snapshot.snapshot_id, MAX_ROLLBACK_RECEIPT_BYTES
+                ));
+            }
             write_snapshot_atomic(dir, &snapshot.snapshot_id, &bytes)
                 .map_err(|e| format!("failed persisting rollback snapshot '{}': {e}", snapshot.snapshot_id))?;
         }
@@ -886,7 +893,7 @@ mod tests {
             .with_snapshot_id("rb-oversized");
         let big_path = rb_dir.join("rb-oversized.rollback.json");
         let f = fs::File::create(&big_path).unwrap();
-        f.set_len((MAX_ROLLBACK_FILE_BYTES as u64) + 1).unwrap();
+        f.set_len((MAX_ROLLBACK_RECEIPT_BYTES as u64) + 1).unwrap();
         drop(f);
         assert_eq!(reg.verify_and_consume(&big).unwrap_err().code, -32003);
 
