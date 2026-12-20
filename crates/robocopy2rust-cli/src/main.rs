@@ -99,6 +99,10 @@ pub struct McpArgs {
     /// Permit mutating MCP tools (run, report, profiles save/delete; still requires confirm_destructive=true per call)
     #[arg(long, conflicts_with = "dry_run_only")]
     pub allow_mutating: bool,
+
+    /// Persist issued rollback receipts across MCP server processes in this directory
+    #[arg(long, value_name = "PATH")]
+    pub rollback_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -738,7 +742,8 @@ fn run_cli(cli: Cli) -> Result<i32> {
                 return Ok(0);
             }
             let policy = resolve_mcp_policy(&args);
-            robocopy2rust_mcp::run_stdio_server_with_policy(policy).map_err(|e| anyhow::anyhow!("{e}"))?;
+            robocopy2rust_mcp::serve_stdio_with_rollback_dir(policy, args.rollback_dir.as_deref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(0)
         }
         Commands::Gui(g) => {
@@ -850,6 +855,7 @@ mod tests {
             Some(Commands::Mcp(m)) => {
                 assert!(!m.allow_mutating);
                 assert!(!m.dry_run_only);
+                assert_eq!(m.rollback_dir, None);
             }
             other => panic!("Unexpected command: {other:?}"),
         }
@@ -859,15 +865,24 @@ mod tests {
             Some(Commands::Mcp(m)) => {
                 assert!(m.dry_run_only);
                 assert!(!m.allow_mutating);
+                assert_eq!(m.rollback_dir, None);
             }
             other => panic!("Unexpected command: {other:?}"),
         }
 
-        let mutating_mcp = Cli::try_parse_from(["robocopy2rust", "mcp", "--allow-mutating"]).unwrap();
+        let mutating_mcp = Cli::try_parse_from([
+            "robocopy2rust",
+            "mcp",
+            "--allow-mutating",
+            "--rollback-dir",
+            "/tmp/rb-cli",
+        ])
+        .unwrap();
         match mutating_mcp.command {
             Some(Commands::Mcp(m)) => {
                 assert!(m.allow_mutating);
                 assert!(!m.dry_run_only);
+                assert_eq!(m.rollback_dir, Some(PathBuf::from("/tmp/rb-cli")));
             }
             other => panic!("Unexpected command: {other:?}"),
         }
@@ -885,6 +900,7 @@ mod tests {
                 tools: false,
                 dry_run_only: false,
                 allow_mutating: false,
+                rollback_dir: None,
             }),
             robocopy2rust_mcp::PolicyMode::ReadOnlyOnly
         );
@@ -893,6 +909,7 @@ mod tests {
                 tools: false,
                 dry_run_only: false,
                 allow_mutating: true,
+                rollback_dir: None,
             }),
             robocopy2rust_mcp::PolicyMode::AllowMutating
         );
@@ -901,6 +918,7 @@ mod tests {
                 tools: false,
                 dry_run_only: true,
                 allow_mutating: false,
+                rollback_dir: None,
             }),
             robocopy2rust_mcp::PolicyMode::DryRunOnly
         );
@@ -909,6 +927,7 @@ mod tests {
                 tools: false,
                 dry_run_only: true,
                 allow_mutating: true,
+                rollback_dir: None,
             }),
             robocopy2rust_mcp::PolicyMode::DryRunOnly
         );
