@@ -225,13 +225,9 @@ fn args_json_has_destructive_flags(args_json: &str) -> bool {
                 {
                     return true;
                 }
-                if map
-                    .get("mirror")
-                    .or_else(|| map.get("purge"))
-                    .or_else(|| map.get("move_files"))
-                    .or_else(|| map.get("move_files_and_dirs"))
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true)
+                if ["mirror", "purge", "move_files", "move_files_and_dirs"]
+                    .iter()
+                    .any(|key| map.get(*key).and_then(serde_json::Value::as_bool) == Some(true))
                 {
                     return true;
                 }
@@ -335,6 +331,8 @@ mod tests {
             r#"{"command": "robocopy C:\\Src D:\\Dst /job:nightly"}"#,
             r#"{"preset": "exact-mirror"}"#,
             r#"{"job": {"copy": {"purge": true}}}"#,
+            r#"{"mirror": false, "purge": true}"#,
+            r#"{"mirror": false, "move_files": true}"#,
         ] {
             let staged = clean_host
                 .stage_mutating_action("robocopy2rust.run_mirror", payload)

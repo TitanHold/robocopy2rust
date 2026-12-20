@@ -15,8 +15,8 @@ use manifest::{tool_input_schema, tool_is_known};
 use robocopy2rust_core::{RobocopyJob, parse_command_line};
 use rollback::{IssuedSnapshotRegistry, dispatch_rollback, profile_store_from_args};
 use serde_json::{Value, json};
-use tools::build_mutating_preview;
 pub use tools::call_tool;
+use tools::{build_mutating_preview, resolve_raw_job_from_args};
 use tracing::{debug, error, info};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -60,34 +60,50 @@ fn collect_tool_write_paths(tool_name: &str, args: &Value) -> Vec<PathBuf> {
             if let Some(dst) = args["destination"].as_str() {
                 push_nonempty(dst);
             }
-            if let Some(cmd) = args["command"].as_str() {
-                let parsed = parse_command_line(cmd).job;
-                push_nonempty(&parsed.destination);
-                if parsed.copy.move_files || parsed.copy.move_files_and_dirs {
-                    push_nonempty(&parsed.source);
+            if let Ok(resolved) = resolve_raw_job_from_args(args) {
+                push_nonempty(&resolved.destination);
+                if resolved.copy.move_files || resolved.copy.move_files_and_dirs {
+                    push_nonempty(&resolved.source);
                 }
-                if let Some(ref log_path) = parsed.logging.log_path {
+                if let Some(ref log_path) = resolved.logging.log_path {
                     push_nonempty(log_path);
                 }
-                if let Some(ref save_job) = parsed.job_files.save_job {
+                if let Some(ref save_job) = resolved.job_files.save_job {
                     push_nonempty(save_job);
                 }
-            }
-            if let Some(job_obj) = args.get("job").filter(|v| v.is_object())
-                && let Ok(job) = serde_json::from_value::<RobocopyJob>(job_obj.clone())
-            {
-                push_nonempty(&job.destination);
-                if job.copy.move_files || job.copy.move_files_and_dirs {
-                    push_nonempty(&job.source);
-                    if let Some(src) = args["source"].as_str() {
-                        push_nonempty(src);
+            } else {
+                if let Some(cmd) = args["command"].as_str() {
+                    let parsed = parse_command_line(cmd).job;
+                    push_nonempty(&parsed.destination);
+                    if parsed.copy.move_files || parsed.copy.move_files_and_dirs {
+                        push_nonempty(&parsed.source);
+                        if let Some(src) = args["source"].as_str() {
+                            push_nonempty(src);
+                        }
+                    }
+                    if let Some(ref log_path) = parsed.logging.log_path {
+                        push_nonempty(log_path);
+                    }
+                    if let Some(ref save_job) = parsed.job_files.save_job {
+                        push_nonempty(save_job);
                     }
                 }
-                if let Some(ref log_path) = job.logging.log_path {
-                    push_nonempty(log_path);
-                }
-                if let Some(ref save_job) = job.job_files.save_job {
-                    push_nonempty(save_job);
+                if let Some(job_obj) = args.get("job").filter(|v| v.is_object())
+                    && let Ok(job) = serde_json::from_value::<RobocopyJob>(job_obj.clone())
+                {
+                    push_nonempty(&job.destination);
+                    if job.copy.move_files || job.copy.move_files_and_dirs {
+                        push_nonempty(&job.source);
+                        if let Some(src) = args["source"].as_str() {
+                            push_nonempty(src);
+                        }
+                    }
+                    if let Some(ref log_path) = job.logging.log_path {
+                        push_nonempty(log_path);
+                    }
+                    if let Some(ref save_job) = job.job_files.save_job {
+                        push_nonempty(save_job);
+                    }
                 }
             }
         }
@@ -1933,6 +1949,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(run_in_evidence["error"]["code"], json!(-32003));
+
+        // Move command with source overridden to a protected evidence root must also be denied with -32003
+        let move_from_evidence = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 704,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "command": "robocopy C:\\Placeholder D:\\Out /MOV",
+                        "source": evidence.display().to_string(),
+                        "destination": tmp.path().join("out").display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(move_from_evidence["error"]["code"], json!(-32003));
 
         // Oversized JSON-RPC line is rejected with -32600 while next line still succeeds
         let input = format!(

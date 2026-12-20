@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::rollback::{build_profiles_snapshot, build_report_snapshot, profile_store_from_args};
 
-fn resolve_raw_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
+pub(crate) fn resolve_raw_job_from_args(args: &Value) -> Result<RobocopyJob, String> {
     let mut job = if args.get("job").is_some_and(Value::is_object) {
         serde_json::from_value::<RobocopyJob>(args["job"].clone()).map_err(|e| format!("Invalid job JSON: {e}"))?
     } else if let Some(cmd) = args["command"].as_str() {
