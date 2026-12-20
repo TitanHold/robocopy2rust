@@ -1921,6 +1921,7 @@ mod tests {
         .unwrap();
         let dry_snap: RollbackSnapshot =
             serde_json::from_value(parse_result_json(&dry_resp)["rollback_snapshot"].clone()).unwrap();
+        assert!(!dry_snap.restorable);
         let dry_replay = handle_jsonrpc_request_with_policy(
             &json!({
                 "jsonrpc": "2.0",
@@ -1931,7 +1932,42 @@ mod tests {
             PolicyMode::AllowMutating,
         )
         .unwrap();
-        assert_eq!(dry_replay["error"]["code"], json!(-32003));
+        assert_eq!(dry_replay["error"]["code"], json!(-32602));
+
+        // 3b. Even a dry-run preview marked restorable (new non-existent target) is NOT server-issued (-32003)
+        let new_target = tmp.path().join("dry_run_new.html");
+        let dry_new_resp = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6031,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_report",
+                    "arguments": {
+                        "log_path": log_path.display().to_string(),
+                        "output": new_target.display().to_string(),
+                        "format": "html",
+                        "dry_run": true
+                    }
+                }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        let dry_new_snap: RollbackSnapshot =
+            serde_json::from_value(parse_result_json(&dry_new_resp)["rollback_snapshot"].clone()).unwrap();
+        assert!(dry_new_snap.restorable);
+        let dry_new_replay = handle_jsonrpc_request_with_policy(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6032,
+                "method": "guap/rollback",
+                "params": { "snapshot": dry_new_snap, "dry_run": false, "confirm_destructive": true }
+            }),
+            PolicyMode::AllowMutating,
+        )
+        .unwrap();
+        assert_eq!(dry_new_replay["error"]["code"], json!(-32003));
 
         // 4. Live snapshot: tampered version rejected (-32003), genuine version succeeds once, replay rejected (-32003)
         let report_file = tmp.path().join("legit.html");
