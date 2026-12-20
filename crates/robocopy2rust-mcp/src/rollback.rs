@@ -203,40 +203,53 @@ pub(crate) fn build_report_snapshot(
     format: ReportFormat,
     fmt_str: &str,
     output: &Path,
+    dry_run_preview: bool,
 ) -> Result<(Vec<String>, RollbackSnapshot), String> {
     let (planned_paths, bundle_dir) = planned_report_paths(format, output);
     let bundle_dir_existed = bundle_dir.as_ref().is_none_or(|d| d.exists());
     let mut files = Vec::with_capacity(planned_paths.len());
     let mut planned_strings = Vec::with_capacity(planned_paths.len());
     let mut restorable = true;
-    let mut oversized_paths = Vec::new();
+    let mut non_restorable_paths = Vec::new();
 
     for path in &planned_paths {
         let p_str = path.display().to_string();
         planned_strings.push(p_str.clone());
         if path.is_file() {
-            let meta = std::fs::metadata(path).map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-            if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+            if dry_run_preview {
                 restorable = false;
-                oversized_paths.push(p_str.clone());
+                non_restorable_paths.push(p_str.clone());
                 files.push(ReportFileSnapshot {
                     path: p_str,
                     existed_before: true,
                     prior_bytes_hex: None,
-                    oversized: true,
-                });
-            } else {
-                let bytes = std::fs::read(path).map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
-                files.push(ReportFileSnapshot {
-                    path: p_str,
-                    existed_before: true,
-                    prior_bytes_hex: Some(encode_hex_lower(&bytes)),
                     oversized: false,
                 });
+            } else {
+                let meta =
+                    std::fs::metadata(path).map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+                if meta.len() > MAX_ROLLBACK_FILE_BYTES as u64 {
+                    restorable = false;
+                    non_restorable_paths.push(p_str.clone());
+                    files.push(ReportFileSnapshot {
+                        path: p_str,
+                        existed_before: true,
+                        prior_bytes_hex: None,
+                        oversized: true,
+                    });
+                } else {
+                    let bytes = std::fs::read(path).map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+                    files.push(ReportFileSnapshot {
+                        path: p_str,
+                        existed_before: true,
+                        prior_bytes_hex: Some(encode_hex_lower(&bytes)),
+                        oversized: false,
+                    });
+                }
             }
         } else if path.exists() {
             restorable = false;
-            oversized_paths.push(p_str.clone());
+            non_restorable_paths.push(p_str.clone());
             files.push(ReportFileSnapshot {
                 path: p_str,
                 existed_before: true,
@@ -258,10 +271,15 @@ pub(crate) fn build_report_snapshot(
             "Delete newly created report artifacts or restore {} overwritten file(s)",
             files.iter().filter(|f| f.existed_before).count()
         )
+    } else if dry_run_preview {
+        format!(
+            "Dry-run preview omitted prior file contents for pre-existing target(s): {}",
+            non_restorable_paths.join(", ")
+        )
     } else {
         format!(
             "One or more existing target files exceed 4 MiB or are non-regular files: {}",
-            oversized_paths.join(", ")
+            non_restorable_paths.join(", ")
         )
     };
 

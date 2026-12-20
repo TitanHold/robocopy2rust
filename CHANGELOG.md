@@ -3,7 +3,7 @@
 All notable changes to `robocopy2rust` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4 >` Git tags; Cargo SemVer `YYYY.M.D+<h4 >`).
+and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVer `YYYY.M.D+<h4>`).
 
 ## [Unreleased]
 
@@ -12,7 +12,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4 >` Git tags; Cargo SemV
   - Advertises `capabilities.experimental.guapRollback = true` in `initialize` while preserving the exact 9-tool surface (`6` read-only + `3` mutating).
   - Enforces `PolicyGate` (`-32003` policy denial) before `guap_mcp::validate_against_schema` (`-32602` invalid params) on `tools/call`, and aligns `inputSchema` definitions (`command`/`days` on `robocopy2rust_build_command`, `file_specs`/`dry_run` on `robocopy2rust_dry_run`, `file_specs` on `robocopy2rust_run`, and `command`/`preset`/`source`/`destination`/`file_specs` on `robocopy2rust_report`).
   - Emits `RollbackSnapshot` payloads and handles `guap/rollback` compensating restores (with `dry_run` preview and policy matrix checks) for `robocopy2rust_profiles` (`save`/`delete`) and `robocopy2rust_report` (single-file and `all` bundle outputs up to `4 MiB` inline backup), while emitting explicit `RollbackSnapshot::non_restorable` for `robocopy2rust_run`.
-- **Automated Security Scanning & Policy G10 Releases**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), standardized workspace MSRV to Rust `1.89`, and aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4 >`) tags with protected `release-approval` environments.
+- **Automated Security Scanning & Policy G10 Releases**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), standardized workspace MSRV to Rust `1.89`, and aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4>`) tags with protected `release-approval` environments.
 
 ## [0.1.0] - 2026-11-19
 
