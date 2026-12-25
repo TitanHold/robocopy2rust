@@ -17,7 +17,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 <!-- GUAP-ALPHA-START -->
 ## v1 Alpha Pre-Release & Screenshots
 
-- **Initial v1 Alpha Release (`2026.12.15-7a69`)**: [Robocopy2Rust v1 Alpha (2026.12.15-7a69)](https://github.com/TitanHold/robocopy2rust/releases/tag/2026.12.15-7a69) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
+- **Initial v1 Alpha Release (`2026.12.20-6f99`)**: [Robocopy2Rust v1 Alpha (2026.12.20-6f99)](https://github.com/TitanHold/robocopy2rust/releases/tag/2026.12.20-6f99) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
 
 | Native Win32 (`robocopy2rust-win32.exe`) | Cross-Platform Iced 0.14 (`robocopy2rust-iced`) |
 | :---: | :---: |
