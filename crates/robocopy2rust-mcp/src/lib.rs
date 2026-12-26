@@ -12,7 +12,7 @@ pub use guap_mcp::PolicyMode;
 use guap_mcp::{JsonRpcError, MAX_JSONRPC_LINE_BYTES, PolicyGate, RollbackSnapshot, validate_against_schema};
 pub use manifest::get_tools_manifest;
 use manifest::{tool_input_schema, tool_is_known};
-use robocopy2rust_core::{RobocopyJob, parse_command_line};
+use robocopy2rust_core::{RobocopyJob, parse_command_line, parse_rcj};
 pub use rollback::IssuedSnapshotRegistry;
 use rollback::{dispatch_rollback, profile_store_from_args};
 use serde_json::{Value, json};
@@ -36,18 +36,87 @@ pub fn register_issued_snapshot(snapshot: RollbackSnapshot) {
     default_issued_snapshots().register(snapshot);
 }
 
-fn collect_tool_write_paths(tool_name: &str, args: &Value) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    let mut push_nonempty = |raw: &str| {
-        let t = raw.trim();
-        if !t.is_empty() {
-            paths.push(PathBuf::from(t));
+const MAX_RCJ_POLICY_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_RCJ_JOB_DEPTH: usize = 4;
+
+fn push_nonempty_path(out: &mut Vec<PathBuf>, raw: &str) {
+    let t = raw.trim();
+    if !t.is_empty() {
+        out.push(PathBuf::from(t));
+    }
+}
+
+fn collect_job_write_paths(
+    job: &RobocopyJob,
+    args_source: Option<&str>,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), JsonRpcError> {
+    if depth > MAX_RCJ_JOB_DEPTH {
+        return Err(JsonRpcError::policy_denied(
+            "SAFETY REFUSAL: /JOB: nesting depth exceeded while validating protected roots",
+        ));
+    }
+    if job.extra_args.iter().any(|s| !s.trim().is_empty()) {
+        return Err(JsonRpcError::policy_denied(
+            "SAFETY REFUSAL: raw 'extra_args' are disallowed when protected roots are configured",
+        ));
+    }
+
+    push_nonempty_path(out, &job.destination);
+    if job.copy.move_files || job.copy.move_files_and_dirs || job.selection.archive_and_reset {
+        push_nonempty_path(out, &job.source);
+        if let Some(src) = args_source {
+            push_nonempty_path(out, src);
         }
-    };
+    }
+    if let Some(ref log_path) = job.logging.log_path {
+        push_nonempty_path(out, log_path);
+    }
+    if let Some(ref save_job) = job.job_files.save_job {
+        push_nonempty_path(out, save_job);
+    }
+    if let Some(ref load_job) = job.job_files.load_job {
+        let trimmed = load_job.trim();
+        if !trimmed.is_empty() {
+            let job_path = Path::new(trimmed);
+            let meta = std::fs::symlink_metadata(job_path).map_err(|e| {
+                JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: unable to inspect /JOB: file '{trimmed}' for protected-root validation: {e}"
+                ))
+            })?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: /JOB: path '{trimmed}' must be a regular non-symlink file"
+                )));
+            }
+            if meta.len() > MAX_RCJ_POLICY_BYTES {
+                return Err(JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: /JOB: file '{trimmed}' exceeds maximum size ({MAX_RCJ_POLICY_BYTES} bytes)"
+                )));
+            }
+            let bytes = std::fs::read(job_path).map_err(|e| {
+                JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: unable to read /JOB: file '{trimmed}' for protected-root validation: {e}"
+                ))
+            })?;
+            let (rcj_job, _) = parse_rcj(&bytes).map_err(|e| {
+                JsonRpcError::policy_denied(format!(
+                    "SAFETY REFUSAL: unable to parse /JOB: file '{trimmed}' for protected-root validation: {e}"
+                ))
+            })?;
+            collect_job_write_paths(&rcj_job, args_source, depth + 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_tool_write_paths(tool_name: &str, args: &Value) -> Result<Vec<PathBuf>, JsonRpcError> {
+    let mut paths = Vec::new();
     match tool_name {
         "robocopy2rust_report" => {
             if let Some(out) = args["output"].as_str() {
-                push_nonempty(out);
+                push_nonempty_path(&mut paths, out);
             }
         }
         "robocopy2rust_profiles" => {
@@ -59,58 +128,26 @@ fn collect_tool_write_paths(tool_name: &str, args: &Value) -> Vec<PathBuf> {
         }
         "robocopy2rust_run" => {
             if let Some(dst) = args["destination"].as_str() {
-                push_nonempty(dst);
+                push_nonempty_path(&mut paths, dst);
             }
+            let args_source = args["source"].as_str();
             if let Ok(resolved) = resolve_raw_job_from_args(args) {
-                push_nonempty(&resolved.destination);
-                if resolved.copy.move_files || resolved.copy.move_files_and_dirs {
-                    push_nonempty(&resolved.source);
-                }
-                if let Some(ref log_path) = resolved.logging.log_path {
-                    push_nonempty(log_path);
-                }
-                if let Some(ref save_job) = resolved.job_files.save_job {
-                    push_nonempty(save_job);
-                }
+                collect_job_write_paths(&resolved, args_source, 0, &mut paths)?;
             } else {
                 if let Some(cmd) = args["command"].as_str() {
                     let parsed = parse_command_line(cmd).job;
-                    push_nonempty(&parsed.destination);
-                    if parsed.copy.move_files || parsed.copy.move_files_and_dirs {
-                        push_nonempty(&parsed.source);
-                        if let Some(src) = args["source"].as_str() {
-                            push_nonempty(src);
-                        }
-                    }
-                    if let Some(ref log_path) = parsed.logging.log_path {
-                        push_nonempty(log_path);
-                    }
-                    if let Some(ref save_job) = parsed.job_files.save_job {
-                        push_nonempty(save_job);
-                    }
+                    collect_job_write_paths(&parsed, args_source, 0, &mut paths)?;
                 }
                 if let Some(job_obj) = args.get("job").filter(|v| v.is_object())
                     && let Ok(job) = serde_json::from_value::<RobocopyJob>(job_obj.clone())
                 {
-                    push_nonempty(&job.destination);
-                    if job.copy.move_files || job.copy.move_files_and_dirs {
-                        push_nonempty(&job.source);
-                        if let Some(src) = args["source"].as_str() {
-                            push_nonempty(src);
-                        }
-                    }
-                    if let Some(ref log_path) = job.logging.log_path {
-                        push_nonempty(log_path);
-                    }
-                    if let Some(ref save_job) = job.job_files.save_job {
-                        push_nonempty(save_job);
-                    }
+                    collect_job_write_paths(&job, args_source, 0, &mut paths)?;
                 }
             }
         }
         _ => {}
     }
-    paths
+    Ok(paths)
 }
 
 fn enforce_policy_with_gate(tool_name: &str, args: &Value, gate: &PolicyGate) -> Result<(), JsonRpcError> {
@@ -268,7 +305,16 @@ fn handle_jsonrpc_request_with_gate_and_registry(
                 }));
             }
             if !gate.protected_roots().is_empty() {
-                let write_paths = collect_tool_write_paths(tool_name, args);
+                let write_paths = match collect_tool_write_paths(tool_name, args) {
+                    Ok(p) => p,
+                    Err(rpc_err) => {
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": rpc_err
+                        }));
+                    }
+                };
                 if let Err(rpc_err) = gate.validate_write_paths(&write_paths) {
                     return Some(json!({
                         "jsonrpc": "2.0",
@@ -2143,6 +2189,96 @@ mod tests {
         )
         .unwrap();
         assert_eq!(move_from_evidence["error"]["code"], json!(-32003));
+
+        // /M (archive_and_reset) mutates source attributes -> denied when source is protected
+        let archive_reset_evidence = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 705,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "command": "robocopy C:\\Placeholder D:\\Out /M",
+                        "source": evidence.display().to_string(),
+                        "destination": tmp.path().join("out").display().to_string(),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(archive_reset_evidence["error"]["code"], json!(-32003));
+
+        // extra_args are rejected when protected_roots are configured
+        let extra_args_bypass = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 706,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "job": {
+                            "source": evidence.display().to_string(),
+                            "destination": tmp.path().join("out").display().to_string(),
+                            "extra_args": ["/MOVE"]
+                        },
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(extra_args_bypass["error"]["code"], json!(-32003));
+
+        // /JOB: pointing to an .rcj targeting a protected root is denied
+        let rcj_path = tmp.path().join("evil.rcj");
+        let rcj_body = format!(
+            "/SD:{}\r\n/DD:{}\r\n/MIR\r\n",
+            tmp.path().join("src").display(),
+            evidence.join("nested").display()
+        );
+        std::fs::write(&rcj_path, rcj_body).unwrap();
+        let job_bypass = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 707,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "command": format!("robocopy /JOB:\"{}\"", rcj_path.display()),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(job_bypass["error"]["code"], json!(-32003));
+
+        // Unreadable /JOB: fails closed when protected_roots are configured
+        let missing_rcj = tmp.path().join("does-not-exist.rcj");
+        let missing_job_bypass = handle_jsonrpc_request_with_gate(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 708,
+                "method": "tools/call",
+                "params": {
+                    "name": "robocopy2rust_run",
+                    "arguments": {
+                        "command": format!("robocopy /JOB:\"{}\"", missing_rcj.display()),
+                        "confirm_destructive": true
+                    }
+                }
+            }),
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(missing_job_bypass["error"]["code"], json!(-32003));
 
         // Oversized JSON-RPC line is rejected with -32600 while next line still succeeds
         let input = format!(

@@ -58,7 +58,7 @@ impl Win32App {
 
     pub(super) fn sync_job_to_controls(&self) {
         self.suppress_sync.store(true, Ordering::SeqCst);
-        let st = self.state.lock().unwrap();
+        let st = self.lock_state();
         let j = &st.job;
 
         let _ = self.src_edit.set_text(&j.source);
@@ -286,7 +286,7 @@ impl Win32App {
             |e: &gui::Edit| -> Option<String> { e.text().ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) };
 
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             let j = &mut st.job;
             j.source = self.src_edit.text().unwrap_or_default();
             j.destination = self.dst_edit.text().unwrap_or_default();
@@ -429,7 +429,7 @@ impl Win32App {
     }
 
     pub(super) fn refresh_derived_views(&self) {
-        let st = self.state.lock().unwrap();
+        let st = self.lock_state();
         let _ = self.cmd_edit.set_text(&st.cached_command);
         let _ = self.designer.import_cmd.set_text(&st.cached_command);
         self.update_schtasks_preview(&st.cached_command);
@@ -519,7 +519,7 @@ impl Win32App {
     }
 
     pub(super) fn refresh_profile_combo(&self) {
-        let st = self.state.lock().unwrap();
+        let st = self.lock_state();
         self.profile_combo.items().delete_all();
         let names: Vec<String> = st.profiles.iter().map(|p| p.name.clone()).collect();
         if !names.is_empty() {
@@ -529,7 +529,7 @@ impl Win32App {
     }
 
     pub(super) fn refresh_batch_and_history_lists(&self) {
-        let st = self.state.lock().unwrap();
+        let st = self.lock_state();
 
         self.batch_pg.batch_list.set_redraw(false);
         let _ = self.batch_pg.batch_list.items().delete_all();
@@ -567,7 +567,7 @@ impl Win32App {
     }
 
     pub(super) fn refresh_action_list(&self) {
-        let st = self.state.lock().unwrap();
+        let st = self.lock_state();
         let filter = ActionFilter::from_index(self.console_pg.filter_combo.items().selected_index());
         self.console_pg.actions_list.set_redraw(false);
         let _ = self.console_pg.actions_list.items().delete_all();
@@ -588,7 +588,7 @@ impl Win32App {
 
     pub(super) fn trigger_dry_run(&self) {
         let dry = {
-            let st = self.state.lock().unwrap();
+            let st = self.lock_state();
             if st.is_running {
                 return;
             }
@@ -599,7 +599,7 @@ impl Win32App {
 
     pub(super) fn trigger_execute(&self) {
         let job = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if st.is_running {
                 return;
             }
@@ -644,7 +644,7 @@ impl Win32App {
     pub(super) fn start_batch_from(&self, mut idx: usize) {
         loop {
             let next_job = {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.lock_state();
                 if !st.batch_running || idx >= st.batch_items.len() {
                     st.batch_running = false;
                     st.active_batch_idx = None;
@@ -670,7 +670,7 @@ impl Win32App {
                 return;
             }
             let should_continue = {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.lock_state();
                 if idx < st.batch_items.len() {
                     st.batch_items[idx].status = BatchStatus::Failed(16);
                     st.batch_items[idx].note = "Validation error".to_string();
@@ -716,7 +716,7 @@ impl Win32App {
 
         let (rx, cancel) = spawn_job_runner(job.clone(), None);
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             st.is_running = true;
             st.cancel_token = Some(cancel);
             st.live_progress_pct = 0.0;
@@ -814,7 +814,7 @@ impl Win32App {
         pct: Option<f32>,
         summary: Option<robocopy2rust_runner::RunSummary>,
     ) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         for l in lines {
             st.push_log_line(l);
         }
@@ -871,7 +871,7 @@ impl Win32App {
 
     fn finish_runner(&self, res: RunResult) {
         let next_batch = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             st.is_running = false;
             st.cancel_token = None;
             st.live_progress_pct = if res.exit_info.is_success {
@@ -961,7 +961,7 @@ impl Win32App {
     }
 
     pub(super) fn export_report(&self, fmt: ReportFormat) {
-        let res_opt = self.state.lock().unwrap().last_result.clone();
+        let res_opt = self.lock_state().last_result.clone();
         let Some(res) = res_opt else {
             let _ = self.wnd.hwnd().MessageBox(
                 "Run or dry-run a job first before exporting an audit report.",
@@ -995,7 +995,7 @@ impl Win32App {
         if let Some(path) = target {
             match write_report(&res, fmt, &path) {
                 Ok(files) => {
-                    let mut st = self.state.lock().unwrap();
+                    let mut st = self.lock_state();
                     st.status_message = format!(
                         "Saved report: {}",
                         files
@@ -1017,7 +1017,7 @@ impl Win32App {
     }
 
     pub(super) fn save_current_profile(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         let mut name = st.job.name.trim().to_string();
         if name.is_empty() {
             name = format!("Profile_{}", Utc::now().format("%Y%m%d_%H%M%S"));
@@ -1051,7 +1051,7 @@ impl Win32App {
             match read_rcj_bounded(&path).and_then(|b| parse_rcj(&b)) {
                 Ok((job, warnings)) => {
                     {
-                        let mut st = self.state.lock().unwrap();
+                        let mut st = self.lock_state();
                         st.job = job;
                         st.refresh_derived();
                         st.status_message = if warnings.is_empty() {
@@ -1083,7 +1083,7 @@ impl Win32App {
         if let Ok(Some(path)) = pick_save_file(self.wnd.hwnd(), title, default_name, ext, &[filter]) {
             match std::fs::write(&path, content) {
                 Ok(_) => {
-                    let mut st = self.state.lock().unwrap();
+                    let mut st = self.lock_state();
                     st.status_message = format!("Exported {}", path.display());
                     self.refresh_status_bar(&st);
                 }
