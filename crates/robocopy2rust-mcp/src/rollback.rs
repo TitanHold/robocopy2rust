@@ -996,8 +996,7 @@ mod tests {
         fs::remove_file(&report_path).unwrap();
         symlink(&victim, &report_path).unwrap();
 
-        let state: ReportRollbackState = serde_json::from_value(snap.previous_state.clone()).unwrap();
-        let res = execute_report_rollback(&snap, state, false);
+        let res = execute_report_rollback(&snap, false);
         assert!(res.is_err());
         assert_eq!(fs::read(&victim).unwrap(), b"untouched");
     }
