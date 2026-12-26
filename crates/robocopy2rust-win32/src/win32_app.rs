@@ -78,6 +78,15 @@ struct Win32App {
     suppress_sync: Arc<AtomicBool>,
 }
 
+impl Win32App {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, Win32State> {
+        self.state.lock().unwrap_or_else(|poisoned| {
+            tracing::warn!("recovering poisoned Win32State mutex");
+            poisoned.into_inner()
+        })
+    }
+}
+
 fn build_main_menu() -> w::SysResult<w::HMENU> {
     let menu = w::HMENU::CreateMenu()?;
     let file_m = w::HMENU::CreatePopupMenu()?;

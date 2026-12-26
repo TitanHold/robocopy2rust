@@ -21,7 +21,7 @@ impl Win32App {
         let self2 = self.clone();
         self.wnd.on().wm_create(move |_| {
             {
-                let st = self2.state.lock().unwrap();
+                let st = self2.lock_state();
                 let preset_names: Vec<String> = st.presets.iter().map(|p| p.name.clone()).collect();
                 let _ = self2.preset_combo.items().add(&preset_names);
                 self2.preset_combo.items().select(Some(0));
@@ -94,7 +94,7 @@ impl Win32App {
         ] {
             let app = self.clone();
             ed.on().en_change(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app.lock_state().cached_command.clone();
                 app.update_schtasks_preview(&cmd);
                 Ok(())
             });
@@ -102,7 +102,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.designer.sch_cadence.on().cbn_sel_change(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app.lock_state().cached_command.clone();
                 app.update_schtasks_preview(&cmd);
                 Ok(())
             });
@@ -110,7 +110,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.designer.sch_highest.on().bn_clicked(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app.lock_state().cached_command.clone();
                 app.update_schtasks_preview(&cmd);
                 Ok(())
             });
@@ -302,7 +302,7 @@ impl Win32App {
             let app = self.clone();
             self.copy_pg.btn_copy_dat.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.job.copy.copy_flags = CopyFlags::default();
                     st.job.copy.no_copy = false;
                     st.refresh_derived();
@@ -315,7 +315,7 @@ impl Win32App {
             let app = self.clone();
             self.copy_pg.btn_copy_sec.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.job.copy.copy_flags = CopyFlags::sec();
                     st.job.copy.no_copy = false;
                     st.refresh_derived();
@@ -328,7 +328,7 @@ impl Win32App {
             let app = self.clone();
             self.copy_pg.btn_copy_all.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.job.copy.copy_flags = CopyFlags::copy_all();
                     st.job.copy.no_copy = false;
                     st.refresh_derived();
@@ -363,7 +363,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_swap.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     let j = &mut st.job;
                     std::mem::swap(&mut j.source, &mut j.destination);
                     st.refresh_derived();
@@ -376,7 +376,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_apply_preset.on().bn_clicked(move || {
                 if let Some(idx) = app.preset_combo.items().selected_index() {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if let Some(p) = st.presets.get(idx as usize).cloned() {
                         st.apply_preset_preserving_paths(p.job);
                         st.status_message = format!("Applied preset '{}'.", p.name);
@@ -391,7 +391,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_load_prof.on().bn_clicked(move || {
                 if let Some(idx) = app.profile_combo.items().selected_index() {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if let Some(p) = st.profiles.get(idx as usize).cloned() {
                         st.job = p.job;
                         st.refresh_derived();
@@ -414,7 +414,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_del_prof.on().bn_clicked(move || {
                 if let Some(idx) = app.profile_combo.items().selected_index() {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if let Some(p) = st.profiles.get(idx as usize).cloned()
                         && let Ok((_, updated)) = st.store.delete_profile(&p.id)
                     {
@@ -446,7 +446,7 @@ impl Win32App {
             let app = self.clone();
             self.btn_queue_add.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.add_current_to_batch();
                     app.refresh_status_bar(&st);
                 }
@@ -457,7 +457,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_stop_job.on().bn_clicked(move || {
-                let mut st = app.state.lock().unwrap();
+                let mut st = app.lock_state();
                 if let Some(tok) = &st.cancel_token {
                     tok.cancel();
                     st.batch_running = false;
@@ -476,7 +476,7 @@ impl Win32App {
                 let raw = app.designer.import_cmd.text().unwrap_or_default();
                 let parsed = parse_command_line(&raw);
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.job = parsed.job;
                     st.refresh_derived();
                     st.status_message = if parsed.warnings.is_empty() {
@@ -494,7 +494,7 @@ impl Win32App {
             self.designer.btn_copy_sch.on().bn_clicked(move || {
                 let cmd = app.designer.sch_preview.text().unwrap_or_default();
                 if copy_to_clipboard(&cmd) {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.status_message = "Copied schtasks command to clipboard.".to_string();
                     app.refresh_status_bar(&st);
                 }
@@ -535,11 +535,11 @@ impl Win32App {
             let app = self.clone();
             self.console_pg.btn_copy_log.on().bn_clicked(move || {
                 let txt = {
-                    let st = app.state.lock().unwrap();
+                    let st = app.lock_state();
                     st.live_log_lines.iter().cloned().collect::<Vec<_>>().join("\n")
                 };
                 if copy_to_clipboard(&txt) {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.status_message = "Copied console log to clipboard.".to_string();
                     app.refresh_status_bar(&st);
                 }
@@ -566,7 +566,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.btn_add.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.add_current_to_batch();
                     app.refresh_status_bar(&st);
                 }
@@ -578,7 +578,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.chk_stop_err.on().bn_clicked(move || {
                 let checked = app.batch_pg.chk_stop_err.is_checked();
-                app.state.lock().unwrap().batch_stop_on_error = checked;
+                app.lock_state().batch_stop_on_error = checked;
                 Ok(())
             });
         }
@@ -586,7 +586,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.btn_clear_queue.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if !st.is_running {
                         st.batch_items.clear();
                     }
@@ -600,7 +600,7 @@ impl Win32App {
             self.batch_pg.btn_move_up.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.batch_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if !st.is_running && idx > 0 && idx < st.batch_items.len() {
                         st.batch_items.swap(idx, idx - 1);
                         st.status_message = format!("Moved queued job #{} up.", idx + 1);
@@ -616,7 +616,7 @@ impl Win32App {
             self.batch_pg.btn_move_down.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.batch_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if !st.is_running && idx + 1 < st.batch_items.len() {
                         st.batch_items.swap(idx, idx + 1);
                         st.status_message = format!("Moved queued job #{} down.", idx + 1);
@@ -632,7 +632,7 @@ impl Win32App {
             self.batch_pg.btn_duplicate.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.batch_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if !st.is_running && idx < st.batch_items.len() {
                         let mut dup = st.batch_items[idx].clone();
                         dup.status = BatchStatus::Pending;
@@ -652,7 +652,7 @@ impl Win32App {
                 if let Some(sel) = app.batch_pg.batch_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
                     let loaded = {
-                        let mut st = app.state.lock().unwrap();
+                        let mut st = app.lock_state();
                         if let Some(item) = st.batch_items.get(idx).cloned() {
                             st.job = item.job;
                             st.refresh_derived();
@@ -675,7 +675,7 @@ impl Win32App {
             self.batch_pg.btn_remove.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.batch_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if !st.is_running && idx < st.batch_items.len() {
                         st.batch_items.remove(idx);
                     }
@@ -691,7 +691,7 @@ impl Win32App {
             let app = self.clone();
             button.on().bn_clicked(move || {
                 let destructive_flags = {
-                    let st = app.state.lock().unwrap();
+                    let st = app.lock_state();
                     if st.is_running || st.batch_items.is_empty() {
                         return Ok(());
                     }
@@ -728,7 +728,7 @@ impl Win32App {
                     dry_mode
                 };
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if st.is_running || st.batch_items.is_empty() {
                         return Ok(());
                     }
@@ -749,7 +749,7 @@ impl Win32App {
             self.batch_pg.btn_reload_hist.on().bn_clicked(move || {
                 if let Some(sel) = app.batch_pg.hist_list.items().iter_selected().next() {
                     let idx = sel.index() as usize;
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     if let Some(entry) = st.run_history.get(idx).cloned() {
                         st.job = parse_command_line(&entry.command_line).job;
                         st.refresh_derived();
@@ -765,7 +765,7 @@ impl Win32App {
             let app = self.clone();
             self.batch_pg.btn_clear_hist.on().bn_clicked(move || {
                 {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     let _ = st.store.clear_history();
                     st.run_history.clear();
                 }
@@ -797,9 +797,9 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_copy_cmd.on().bn_clicked(move || {
-                let cmd = app.state.lock().unwrap().cached_command.clone();
+                let cmd = app.lock_state().cached_command.clone();
                 if copy_to_clipboard(&cmd) {
-                    let mut st = app.state.lock().unwrap();
+                    let mut st = app.lock_state();
                     st.status_message = "Copied Robocopy command line to clipboard.".to_string();
                     app.refresh_status_bar(&st);
                 }
@@ -809,7 +809,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_rcj.on().bn_clicked(move || {
-                let content = serialize_rcj(&app.state.lock().unwrap().job);
+                let content = serialize_rcj(&app.lock_state().job);
                 app.export_text_artifact(
                     "Export .rcj Job File",
                     "robocopy_job.rcj",
@@ -823,7 +823,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_bat.on().bn_clicked(move || {
-                let content = build_batch_script(&app.state.lock().unwrap().job);
+                let content = build_batch_script(&app.lock_state().job);
                 app.export_text_artifact(
                     "Export .bat Script",
                     "robocopy_job.bat",
@@ -837,7 +837,7 @@ impl Win32App {
         {
             let app = self.clone();
             self.btn_exp_ps1.on().bn_clicked(move || {
-                let content = build_powershell_script(&app.state.lock().unwrap().job);
+                let content = build_powershell_script(&app.lock_state().job);
                 app.export_text_artifact(
                     "Export PowerShell Script",
                     "robocopy_job.ps1",
@@ -861,7 +861,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_RCJ,
             Box::new(|a| {
-                let content = serialize_rcj(&a.state.lock().unwrap().job);
+                let content = serialize_rcj(&a.lock_state().job);
                 a.export_text_artifact(
                     "Export .rcj Job File",
                     "robocopy_job.rcj",
@@ -874,7 +874,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_BAT,
             Box::new(|a| {
-                let content = build_batch_script(&a.state.lock().unwrap().job);
+                let content = build_batch_script(&a.lock_state().job);
                 a.export_text_artifact(
                     "Export .bat Script",
                     "robocopy_job.bat",
@@ -887,7 +887,7 @@ impl Win32App {
         wire_menu(
             IDM_EXPORT_PS1,
             Box::new(|a| {
-                let content = build_powershell_script(&a.state.lock().unwrap().job);
+                let content = build_powershell_script(&a.lock_state().job);
                 a.export_text_artifact(
                     "Export PowerShell Script",
                     "robocopy_job.ps1",
@@ -911,7 +911,7 @@ impl Win32App {
             IDM_RESET_JOB,
             Box::new(|a| {
                 {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.lock_state();
                     st.job = RobocopyJob::default();
                     st.refresh_derived();
                     st.status_message = "Reset to default Robocopy job.".to_string();
@@ -923,7 +923,7 @@ impl Win32App {
             IDM_SWAP_PATHS,
             Box::new(|a| {
                 {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.lock_state();
                     let j = &mut st.job;
                     std::mem::swap(&mut j.source, &mut j.destination);
                     st.refresh_derived();
@@ -934,9 +934,9 @@ impl Win32App {
         wire_menu(
             IDM_COPY_CMD,
             Box::new(|a| {
-                let cmd = a.state.lock().unwrap().cached_command.clone();
+                let cmd = a.lock_state().cached_command.clone();
                 if copy_to_clipboard(&cmd) {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.lock_state();
                     st.status_message = "Copied Robocopy command line to clipboard.".to_string();
                     a.refresh_status_bar(&st);
                 }
@@ -947,7 +947,7 @@ impl Win32App {
             IDM_QUEUE_ADD,
             Box::new(|a| {
                 {
-                    let mut st = a.state.lock().unwrap();
+                    let mut st = a.lock_state();
                     st.add_current_to_batch();
                     a.refresh_status_bar(&st);
                 }
@@ -959,7 +959,7 @@ impl Win32App {
         wire_menu(
             IDM_STOP_JOB,
             Box::new(|a| {
-                let mut st = a.state.lock().unwrap();
+                let mut st = a.lock_state();
                 if let Some(tok) = &st.cancel_token {
                     tok.cancel();
                     st.batch_running = false;

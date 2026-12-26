@@ -692,20 +692,82 @@ fn execute_report_rollback(snapshot: &RollbackSnapshot, dry_run: bool) -> Result
     for (path, existed_before, prior_bytes) in decoded_entries {
         if existed_before {
             let bytes = prior_bytes.expect("validated above");
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    JsonRpcError::internal_error(format!("failed creating parent '{}': {e}", parent.display()))
+            let parent_dir = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            if let Ok(pmeta) = fs::symlink_metadata(parent_dir) {
+                if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+                    return Err(JsonRpcError::internal_error(format!(
+                        "refusing to restore report file under non-directory or symlink parent '{}'",
+                        parent_dir.display()
+                    )));
+                }
+            } else {
+                fs::create_dir_all(parent_dir).map_err(|e| {
+                    JsonRpcError::internal_error(format!("failed creating parent '{}': {e}", parent_dir.display()))
                 })?;
             }
-            std::fs::write(&path, bytes)
-                .map_err(|e| JsonRpcError::internal_error(format!("failed restoring '{}': {e}", path.display())))?;
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+            {
+                return Err(JsonRpcError::internal_error(format!(
+                    "refusing to overwrite symlink or non-regular file during rollback: '{}'",
+                    path.display()
+                )));
+            }
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("report");
+            let seq = ROLLBACK_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = parent_dir.join(format!(".{file_name}.restore.{}.{seq}.tmp", std::process::id()));
+            let write_res = (|| -> io::Result<()> {
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                let mut file = opts.open(&tmp_path)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                Ok(())
+            })();
+            if let Err(e) = write_res {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(JsonRpcError::internal_error(format!(
+                    "failed staging restore temp file '{}': {e}",
+                    tmp_path.display()
+                )));
+            }
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+            {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(JsonRpcError::internal_error(format!(
+                    "refusing to overwrite symlink or non-regular file during rollback: '{}'",
+                    path.display()
+                )));
+            }
+            if let Err(e) = fs::rename(&tmp_path, &path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(JsonRpcError::internal_error(format!(
+                    "failed restoring '{}': {e}",
+                    path.display()
+                )));
+            }
             restored_count += 1;
-        } else if path.is_file() {
-            std::fs::remove_file(&path)
-                .map_err(|e| JsonRpcError::internal_error(format!("failed deleting '{}': {e}", path.display())))?;
-            deleted_count += 1;
+        } else if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(JsonRpcError::internal_error(format!(
+                    "refusing to follow or delete symlink during rollback: '{}'",
+                    path.display()
+                )));
+            }
+            if meta.file_type().is_file() {
+                fs::remove_file(&path)
+                    .map_err(|e| JsonRpcError::internal_error(format!("failed deleting '{}': {e}", path.display())))?;
+                deleted_count += 1;
+            }
         }
     }
 
@@ -917,5 +979,25 @@ mod tests {
             assert_eq!(reg.verify_and_consume(&real_snap).unwrap_err().code, -32003);
             assert!(outside_file.is_file());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_report_rollback_refuses_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, b"untouched").unwrap();
+        let report_path = tmp.path().join("report.html");
+        fs::write(&report_path, b"old").unwrap();
+        let (_, snap) = build_report_snapshot(ReportFormat::Html, "html", &report_path, false).unwrap();
+        // Replace target with symlink before rollback.
+        fs::remove_file(&report_path).unwrap();
+        symlink(&victim, &report_path).unwrap();
+
+        let res = execute_report_rollback(&snap, false);
+        assert!(res.is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
     }
 }

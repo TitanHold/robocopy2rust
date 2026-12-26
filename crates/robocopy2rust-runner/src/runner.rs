@@ -169,7 +169,23 @@ fn build_process_command(binary: &Path, args: &[String]) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd
+}
+
+#[cfg(windows)]
+fn resolve_taskkill_path() -> PathBuf {
+    if let Some(sysroot) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(sysroot).join("System32").join("taskkill.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("taskkill.exe")
 }
 
 struct CaptureAccumulator {
@@ -261,14 +277,18 @@ fn execute_job_internal(
             {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let _ = Command::new("taskkill")
+                let taskkill = resolve_taskkill_path();
+                let _ = Command::new(taskkill)
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
                     .creation_flags(CREATE_NO_WINDOW)
                     .output();
             }
             #[cfg(not(windows))]
             {
-                let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+                let pgid = format!("-{pid}");
+                let _ = Command::new("kill").args(["-TERM", "--", &pgid]).output();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let _ = Command::new("kill").args(["-KILL", "--", &pgid]).output();
             }
         }));
     }

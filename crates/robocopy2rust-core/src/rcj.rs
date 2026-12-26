@@ -75,6 +75,19 @@ fn unquote_rcj_value(s: &str) -> String {
     t.to_string()
 }
 
+fn contains_trailing_switch_token(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i - 1].is_ascii_whitespace()
+            && (bytes[i] == b'/' || bytes[i] == b'-')
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Parses a Microsoft Robocopy `.rcj` job file (UTF-8 or UTF-16LE/BE) into a `RobocopyJob`.
 pub fn parse_rcj(bytes: &[u8]) -> Result<(RobocopyJob, Vec<String>)> {
     let text = decode_rcj_bytes(bytes)?;
@@ -89,16 +102,23 @@ pub fn parse_rcj(bytes: &[u8]) -> Result<(RobocopyJob, Vec<String>)> {
         }
 
         let upper = cleaned.to_ascii_uppercase();
-        // Handle whole-line /SD: and /DD: first because Windows /SAVE writes unquoted paths with spaces.
+        // Handle whole-line /SD: and /DD: first because Windows /SAVE writes unquoted paths with spaces,
+        // unless the value is quoted or trailing switches appear on the same line.
         if upper.starts_with("/SD:") || upper.starts_with("-SD:") {
-            section = RcjSection::None;
-            job.source = unquote_rcj_value(&cleaned[4..]);
-            continue;
+            let rest = &cleaned[4..];
+            if !rest.trim_start().starts_with('"') && !contains_trailing_switch_token(rest) {
+                section = RcjSection::None;
+                job.source = unquote_rcj_value(rest);
+                continue;
+            }
         }
         if upper.starts_with("/DD:") || upper.starts_with("-DD:") {
-            section = RcjSection::None;
-            job.destination = unquote_rcj_value(&cleaned[4..]);
-            continue;
+            let rest = &cleaned[4..];
+            if !rest.trim_start().starts_with('"') && !contains_trailing_switch_token(rest) {
+                section = RcjSection::None;
+                job.destination = unquote_rcj_value(rest);
+                continue;
+            }
         }
 
         for tok in tokenize_windows_cmdline(&cleaned) {
@@ -356,5 +376,22 @@ mod tests {
         assert!(parsed.copy.move_files_and_dirs);
         assert_eq!(parsed.file_specs, vec!["*.rs", "two words.txt"]);
         assert_eq!(parsed.selection.exclude_files, vec!["*.pdb"]);
+    }
+
+    #[test]
+    fn rcj_tokenizes_single_line_quoted_and_multi_switch_sd_dd() {
+        let quoted_line = "/SD:\"C:\\Src\" /DD:\"D:\\Dst\" /MIR\r\n";
+        let (parsed_q, warnings_q) = parse_rcj(quoted_line.as_bytes()).unwrap();
+        assert!(warnings_q.is_empty(), "warnings: {warnings_q:?}");
+        assert_eq!(parsed_q.source, r"C:\Src");
+        assert_eq!(parsed_q.destination, r"D:\Dst");
+        assert!(parsed_q.copy.mirror);
+
+        let unquoted_line = "/SD:C:\\Src /DD:D:\\Dst /PURGE\r\n";
+        let (parsed_u, warnings_u) = parse_rcj(unquoted_line.as_bytes()).unwrap();
+        assert!(warnings_u.is_empty(), "warnings: {warnings_u:?}");
+        assert_eq!(parsed_u.source, r"C:\Src");
+        assert_eq!(parsed_u.destination, r"D:\Dst");
+        assert!(parsed_u.copy.purge);
     }
 }
