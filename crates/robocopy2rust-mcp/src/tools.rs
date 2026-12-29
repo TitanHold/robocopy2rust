@@ -136,11 +136,24 @@ pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         }
         "robocopy2rust_parse_command" => {
             if let Some(rcj_path) = args["rcj_path"].as_str() {
+                use std::io::Read;
+                const MAX_RCJ_BYTES: u64 = 4 * 1024 * 1024;
                 let meta = std::fs::metadata(rcj_path).map_err(|e| format!("Failed reading .rcj '{rcj_path}': {e}"))?;
-                if meta.len() > 4 * 1024 * 1024 {
+                if !meta.file_type().is_file() {
+                    return Err(format!(".rcj path '{rcj_path}' is not a regular file"));
+                }
+                if meta.len() > MAX_RCJ_BYTES {
                     return Err(format!(".rcj file '{rcj_path}' exceeds maximum allowed size (4 MiB)"));
                 }
-                let bytes = std::fs::read(rcj_path).map_err(|e| format!("Failed reading .rcj '{rcj_path}': {e}"))?;
+                let file =
+                    std::fs::File::open(rcj_path).map_err(|e| format!("Failed reading .rcj '{rcj_path}': {e}"))?;
+                let mut bytes = Vec::with_capacity(meta.len().min(MAX_RCJ_BYTES) as usize);
+                file.take(MAX_RCJ_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("Failed reading .rcj '{rcj_path}': {e}"))?;
+                if (bytes.len() as u64) > MAX_RCJ_BYTES {
+                    return Err(format!(".rcj file '{rcj_path}' exceeds maximum allowed size (4 MiB)"));
+                }
                 let (job, warnings) = parse_rcj(&bytes).map_err(|e| e.to_string())?;
                 let findings = validate_job(&job);
                 return Ok(json!({

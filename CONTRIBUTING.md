@@ -9,7 +9,7 @@ The workspace is organized into 7 modular crates:
 - `crates/robocopy2rust-runner`: Environment detection, real-time `\r`/`\n` streaming Robocopy executor (`CREATE_NO_WINDOW` on Windows), stateful output & summary parser, and SHA-256 log hashing.
 - `crates/robocopy2rust-report`: Self-contained offline HTML, JSON, and Markdown audit report generators plus legacy Robocopy log parser.
 - `crates/robocopy2rust-mcp`: Model Context Protocol (MCP) JSON-RPC 2.0 `stdio` server (`robocopy2rust-mcp`).
-- `crates/robocopy2rust-cli`: Unified command-line interface binary (`robocopy2rust`) that launches `robocopy2rust-win32` (Windows default) or `robocopy2rust-iced` (Linux/macOS or `--iced`) when invoked with no arguments.
+- `crates/robocopy2rust-cli`: Unified command-line interface binary (`robocopy2rust`) that launches `robocopy2rust-win32` (Windows default) or `robocopy2rust-iced` (Linux or `--iced`) when invoked with no arguments.
 - `crates/robocopy2rust-win32`: Native zero-GPU Win32 desktop console built on `winsafe` (`robocopy2rust-win32`).
 - `crates/robocopy2rust-iced`: Cross-platform retained-mode desktop console built on `iced` (`robocopy2rust-iced`).
 

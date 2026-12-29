@@ -35,7 +35,7 @@ fn install_signal_handler(cancel: CancelToken) {
     author = "Robocopy2Rust Contributors",
     version,
     about = "100% pure-Rust Microsoft Robocopy GUI launcher, CLI job builder, validator, runner, and MCP server",
-    long_about = "Build, validate, import (.rcj / CLI), dry-run, execute, schedule, and audit Microsoft Robocopy jobs in pure Rust.\n\nInvoke without arguments or run `robocopy2rust gui` to launch the native desktop console (`robocopy2rust-win32` on Windows, `robocopy2rust-iced` on Linux/macOS or via `--iced`)."
+    long_about = "Build, validate, import (.rcj / CLI), dry-run, execute, schedule, and audit Microsoft Robocopy jobs in pure Rust.\n\nInvoke without arguments or run `robocopy2rust gui` to launch the native desktop console (`robocopy2rust-win32` on Windows, `robocopy2rust-iced` on Linux or via `--iced`)."
 )]
 pub struct Cli {
     /// Logging verbosity level (error, warn, info, debug, trace)
@@ -82,7 +82,7 @@ pub enum Commands {
     },
     /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 stdio server
     Mcp(McpArgs),
-    /// Launch the desktop GUI (`robocopy2rust-win32` on Windows, `robocopy2rust-iced` on Linux/macOS or with `--iced`)
+    /// Launch the desktop GUI (`robocopy2rust-win32` on Windows, `robocopy2rust-iced` on Linux or with `--iced`)
     Gui(GuiArgs),
 }
 
@@ -278,7 +278,11 @@ pub struct GuiArgs {
 const MAX_RCJ_BYTES: u64 = 4 * 1024 * 1024;
 
 fn read_rcj_bounded(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
     let meta = std::fs::metadata(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!(".rcj path {} is not a regular file.", path.display());
+    }
     if meta.len() > MAX_RCJ_BYTES {
         bail!(
             ".rcj file {} exceeds maximum allowed size ({} MiB).",
@@ -286,7 +290,19 @@ fn read_rcj_bounded(path: &Path) -> Result<Vec<u8>> {
             MAX_RCJ_BYTES / (1024 * 1024)
         );
     }
-    std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))
+    let file = std::fs::File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_RCJ_BYTES) as usize);
+    file.take(MAX_RCJ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    if (bytes.len() as u64) > MAX_RCJ_BYTES {
+        bail!(
+            ".rcj file {} exceeds maximum allowed size ({} MiB).",
+            path.display(),
+            MAX_RCJ_BYTES / (1024 * 1024)
+        );
+    }
+    Ok(bytes)
 }
 
 fn assemble_job(args: &JobSourceArgs) -> Result<RobocopyJob> {

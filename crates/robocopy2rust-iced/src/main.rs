@@ -53,7 +53,7 @@ where
             "--help" | "-h" => {
                 println!(
                     "robocopy2rust-iced [--source DIR] [--dest DIR] [--rcj FILE] [--profile NAME] [--cockpit]\n\
-                     Launch the cross-platform Iced desktop console for robocopy2rust (Linux, macOS, Windows)."
+                     Launch the cross-platform Iced desktop console for robocopy2rust (Windows, Linux)."
                 );
                 std::process::exit(0);
             }

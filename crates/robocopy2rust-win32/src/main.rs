@@ -84,7 +84,7 @@ fn main() {
     #[cfg(not(windows))]
     {
         let _ = launch_args;
-        eprintln!("robocopy2rust-win32 is a Windows-native Win32 binary. Run `robocopy2rust-iced` on Linux/macOS.");
+        eprintln!("robocopy2rust-win32 is a Windows-native Win32 binary. Run `robocopy2rust-iced` on Linux.");
         std::process::exit(1);
     }
 }

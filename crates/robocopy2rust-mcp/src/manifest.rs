@@ -128,7 +128,7 @@ pub fn get_tools_manifest() -> Value {
                 "properties": {
                     "log_path": { "type": "string", "description": "Path to existing Robocopy log file" },
                     "output": { "type": "string", "description": "Output file path or directory when format is 'all'" },
-                    "format": { "type": "string", "description": "html, json, markdown, or all" },
+                    "format": { "type": "string", "description": "html, json, markdown, csv, tsv, or all" },
                     "job": { "type": "object", "description": "Optional job to dry-run if log_path is omitted" },
                     "command": { "type": "string", "description": "Optional raw robocopy command-line string" },
                     "preset": { "type": "string", "description": "Optional built-in preset ID or name" },
