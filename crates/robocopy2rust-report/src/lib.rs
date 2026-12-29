@@ -194,6 +194,9 @@ fn ensure_parent(path: &Path) -> Result<()> {
 /// ready for HTML, JSON, or Markdown reporting.
 pub fn parse_log_file_to_run_result(path: &Path) -> Result<RunResult> {
     let meta = std::fs::metadata(path).with_context(|| format!("Failed to inspect log file {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("Log path {} is not a regular file.", path.display());
+    }
     if meta.len() > MAX_LOG_FILE_BYTES {
         anyhow::bail!(
             "Log file {} ({} bytes) exceeds maximum allowed size ({} MiB).",

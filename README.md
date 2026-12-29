@@ -26,7 +26,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 **`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`). It provides **two specialized pure-Rust GUIs** sharing the same core engine:
 1. **`robocopy2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`robocopy2rust gui --iced`).
+2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`tiny-skia` pure-Rust CPU renderer) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`robocopy2rust gui --iced`).
 
 Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 
@@ -69,7 +69,7 @@ robocopy2rust/
 ## Dual Desktop Consoles (`robocopy2rust-win32` & `robocopy2rust-iced`)
 
 - **Default Launch**: Running `robocopy2rust` with no arguments (or `robocopy2rust gui`) launches **`robocopy2rust-win32.exe`** on Windows and **`robocopy2rust-iced`** on Linux.
-- **Cross-Platform Iced on Windows**: Run `robocopy2rust-iced.exe` directly or invoke `robocopy2rust gui --iced` to launch the matching Iced UI on Windows (supports `ICED_BACKEND=tiny-skia` for software rendering fallback).
+- **Cross-Platform Iced on Windows**: Run `robocopy2rust-iced.exe` directly or invoke `robocopy2rust gui --iced` to launch the matching Iced UI on Windows (uses the pure-Rust `tiny-skia` CPU renderer).
 
 Both GUIs provide full feature parity across:
 
@@ -188,7 +188,8 @@ Compiled binaries are emitted to `target\release\`:
 Explore the full [**`robocopy2rust` Project Wiki**](https://github.com/TitanHold/robocopy2rust/wiki):
 - [CLI & `.rcj` Reference](https://github.com/TitanHold/robocopy2rust/wiki/CLI-Reference)
 - [MCP Server Guide (`robocopy2rust-mcp`)](https://github.com/TitanHold/robocopy2rust/wiki/MCP-Server-Guide)
-- [Safety Guards & Exit Code Decoder](https://github.com/TitanHold/robocopy2rust/wiki/Safety-and-Exit-Codes)
+- [Security & Stability Considerations](https://github.com/TitanHold/robocopy2rust/wiki/Security-and-Stability)
+- [Validation Rules & Exit Code Decoder](https://github.com/TitanHold/robocopy2rust/wiki/Validation-Rules-and-Exit-Codes)
 
 ## License
 

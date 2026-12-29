@@ -27,7 +27,6 @@ body:
         - Windows Server (Local / Console)
         - Windows Server / Hyper-V / VM over RDP
         - Linux (X11 / Wayland)
-        - macOS (Apple Silicon / Intel)
     validations:
       required: true
 
@@ -35,7 +34,7 @@ body:
     id: version
     attributes:
       label: Version or Commit Hash
-      placeholder: "e.g., v0.1.0 or commit 593be44"
+      placeholder: "e.g., 2026.12.20-6f99 or commit 0ae4f29"
     validations:
       required: true
 

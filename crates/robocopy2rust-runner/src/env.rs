@@ -28,7 +28,10 @@ pub fn detect_environment() -> EnvironmentInfo {
 
 pub fn find_robocopy_executable() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
-        let sys32 = PathBuf::from(r"C:\Windows\System32\robocopy.exe");
+        let sysroot = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let sys32 = sysroot.join("System32").join("robocopy.exe");
         if sys32.is_file() {
             return Some(sys32);
         }

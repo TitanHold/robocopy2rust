@@ -24,7 +24,11 @@ pub const MAX_LOG_LINES: usize = 25_000;
 pub const MAX_RCJ_BYTES: u64 = 4 * 1024 * 1024;
 
 pub fn read_rcj_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
     let meta = std::fs::metadata(path)?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!(".rcj path {} is not a regular file", path.display());
+    }
     if meta.len() > MAX_RCJ_BYTES {
         anyhow::bail!(
             ".rcj file {} exceeds maximum allowed size ({} MiB)",
@@ -32,7 +36,17 @@ pub fn read_rcj_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
             MAX_RCJ_BYTES / (1024 * 1024)
         );
     }
-    Ok(std::fs::read(path)?)
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_RCJ_BYTES) as usize);
+    file.take(MAX_RCJ_BYTES + 1).read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > MAX_RCJ_BYTES {
+        anyhow::bail!(
+            ".rcj file {} exceeds maximum allowed size ({} MiB)",
+            path.display(),
+            MAX_RCJ_BYTES / (1024 * 1024)
+        );
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

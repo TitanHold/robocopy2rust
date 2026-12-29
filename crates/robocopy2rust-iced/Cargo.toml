@@ -10,7 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 publish = false
-description = "Cross-platform pure-Rust Iced 0.14 desktop management console for Microsoft Robocopy (Linux, macOS, and Windows)"
+description = "Cross-platform pure-Rust Iced 0.14 desktop management console for Microsoft Robocopy (Windows and Linux)"
 
 [lints]
 workspace = true

@@ -26,7 +26,11 @@ pub const MAX_LOG_BUFFER_LINES: usize = 50_000;
 pub const MAX_RCJ_BYTES: u64 = 4 * 1024 * 1024;
 
 fn read_rcj_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
     let meta = std::fs::metadata(path)?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!(".rcj path {} is not a regular file", path.display());
+    }
     if meta.len() > MAX_RCJ_BYTES {
         anyhow::bail!(
             ".rcj file {} exceeds maximum allowed size ({} MiB)",
@@ -34,7 +38,17 @@ fn read_rcj_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
             MAX_RCJ_BYTES / (1024 * 1024)
         );
     }
-    Ok(std::fs::read(path)?)
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_RCJ_BYTES) as usize);
+    file.take(MAX_RCJ_BYTES + 1).read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > MAX_RCJ_BYTES {
+        anyhow::bail!(
+            ".rcj file {} exceeds maximum allowed size ({} MiB)",
+            path.display(),
+            MAX_RCJ_BYTES / (1024 * 1024)
+        );
+    }
+    Ok(bytes)
 }
 
 pub struct App {
@@ -1522,9 +1536,9 @@ impl App {
         };
 
         let env_badge = if self.env.robocopy_available {
-            "Iced 0.14 (wgpu + tiny-skia fallback) | Robocopy Ready"
+            "Iced 0.14 (tiny-skia) | Robocopy Ready"
         } else {
-            "Iced 0.14 (wgpu + tiny-skia fallback) | Builder Mode"
+            "Iced 0.14 (tiny-skia) | Builder Mode"
         };
 
         let vsep = || container(rule::vertical(1)).height(Length::Fixed(16.0));
