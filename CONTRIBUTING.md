@@ -21,9 +21,10 @@ The workspace is organized into 7 modular crates:
 4. Run checks, linter, and tests:
    ```bash
    cargo check --workspace --all-targets
-   cargo fmt --all -- --check
+   cargo fmt --check
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
+   cargo deny --locked check advisories bans licenses sources
    ```
 5. Commit with clear, descriptive commit messages and open a Pull Request on GitHub.
 
