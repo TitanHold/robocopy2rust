@@ -33,7 +33,8 @@ pub fn format_duration(secs: f64) -> String {
     } else if secs < 60.0 {
         format!("{secs:.2} s")
     } else {
-        let total = secs as u64;
+        #[allow(clippy::cast_possible_truncation)]
+        let total = secs.clamp(0.0, (u64::MAX / 2) as f64) as u64;
         let mins = total / 60;
         let rem = secs - (mins as f64 * 60.0);
         if mins < 60 {
@@ -75,7 +76,12 @@ pub fn parse_robocopy_size_token(raw: &str) -> Option<u64> {
         _ => return None,
     };
 
-    Some((val * mult).round() as u64)
+    let prod = (val * mult).round();
+    if !prod.is_finite() || prod < 0.0 || prod > (u64::MAX as f64) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Some(prod as u64)
 }
 
 pub fn is_valid_kmg_spec(raw: &str) -> bool {
