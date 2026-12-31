@@ -31,7 +31,7 @@ impl Win32App {
 
     pub(super) fn layout_active_tab_page(&self, active_idx: u32) {
         for (i, pg) in self.tab_pages.iter().enumerate() {
-            if i as u32 != active_idx {
+            if i != active_idx as usize {
                 let _ = pg.hwnd().ShowWindow(co::SW::HIDE);
             }
         }
@@ -838,7 +838,9 @@ impl Win32App {
 
         if let Some(p) = pct {
             st.live_progress_pct = p;
-            self.console_pg.progress.set_position(p.clamp(0.0, 100.0) as u32);
+            #[allow(clippy::cast_possible_truncation)]
+            let pos = p.clamp(0.0, 100.0) as u32;
+            self.console_pg.progress.set_position(pos);
         }
         if let Some(s) = summary {
             st.live_summary = s;
@@ -854,7 +856,7 @@ impl Win32App {
             .collect::<Vec<_>>()
             .join("\r\n");
         let _ = self.console_pg.raw_log_edit.set_text(&tail);
-        let len = tail.len() as i32;
+        let len = i32::try_from(tail.len()).unwrap_or(i32::MAX);
         self.console_pg.raw_log_edit.set_selection(len, len);
 
         let sum_txt = format!(
@@ -879,7 +881,9 @@ impl Win32App {
             } else {
                 st.live_progress_pct
             };
-            self.console_pg.progress.set_position(st.live_progress_pct as u32);
+            #[allow(clippy::cast_possible_truncation)]
+            let pos = st.live_progress_pct.clamp(0.0, 100.0) as u32;
+            self.console_pg.progress.set_position(pos);
             st.live_summary = res.summary.clone();
             st.status_message = format!(
                 "{} finished: {} ({} files copied, {} failed)",
