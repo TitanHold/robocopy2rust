@@ -35,7 +35,7 @@ fn install_signal_handler(cancel: CancelToken) {
     author = "Robocopy2Rust Contributors",
     version,
     about = "100% pure-Rust Microsoft Robocopy GUI launcher, CLI job builder, validator, runner, and MCP server",
-    long_about = "Build, validate, import (.rcj / CLI), dry-run, execute, schedule, and audit Microsoft Robocopy jobs in pure Rust.\n\nInvoke without arguments or run `robocopy2rust gui` to launch the native desktop console (`robocopy2rust-win32` on Windows, `robocopy2rust-iced` on Linux or via `--iced`)."
+    long_about = "Build, validate, import (.rcj / CLI), dry-run, execute, schedule, and audit Microsoft Robocopy jobs in pure Rust.\n\nInvoke without arguments or run `robocopy2rust gui` to launch the cross-platform Iced 0.14 desktop console (`robocopy2rust-iced`)."
 )]
 pub struct Cli {
     /// Logging verbosity level (error, warn, info, debug, trace)
@@ -82,7 +82,7 @@ pub enum Commands {
     },
     /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 stdio server
     Mcp(McpArgs),
-    /// Launch the desktop GUI (`robocopy2rust-win32` on Windows, `robocopy2rust-iced` on Linux or with `--iced`)
+    /// Launch the Iced 0.14 desktop GUI (`robocopy2rust-iced`)
     Gui(GuiArgs),
 }
 
@@ -258,7 +258,7 @@ pub struct ReportArgs {
 
 #[derive(Args, Debug, Default)]
 pub struct GuiArgs {
-    /// Launch the cross-platform Iced GUI (`robocopy2rust-iced`) on Windows instead of the WinSafe Win32 GUI
+    /// Compatibility flag (Iced 0.14 GUI is launched unconditionally)
     #[arg(long)]
     pub iced: bool,
 
@@ -488,15 +488,7 @@ fn launch_gui(args: &GuiArgs) -> Result<()> {
             .unwrap_or_else(|| PathBuf::from(bin_name))
     };
 
-    let candidate = if cfg!(windows) && !args.iced {
-        let win32_bin = resolve_candidate("robocopy2rust-win32.exe");
-        let iced_bin = resolve_candidate("robocopy2rust-iced.exe");
-        if win32_bin.is_file() || !iced_bin.is_file() {
-            win32_bin
-        } else {
-            iced_bin
-        }
-    } else if cfg!(windows) {
+    let candidate = if cfg!(windows) {
         resolve_candidate("robocopy2rust-iced.exe")
     } else {
         resolve_candidate("robocopy2rust-iced")

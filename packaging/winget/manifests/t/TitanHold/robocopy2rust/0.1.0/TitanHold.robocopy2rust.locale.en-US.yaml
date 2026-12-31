@@ -11,17 +11,16 @@ PackageUrl: https://guap.ca/robocopy2rust/
 License: Apache-2.0
 LicenseUrl: https://github.com/TitanHold/robocopy2rust/blob/main/LICENSE
 Copyright: Copyright (c) 2026 TitanHold
-ShortDescription: 100% pure-Rust native Win32 (WinSafe) and Iced GUI wrapper, CLI, and MCP server for Microsoft Robocopy.
+ShortDescription: 100% pure-Rust Iced 0.14 GUI wrapper, CLI, and MCP server for Microsoft Robocopy.
 Description: >-
-  robocopy2rust is a pure-Rust suite wrapping Microsoft Robocopy with a native zero-GPU Win32 desktop console
-  (robocopy2rust-win32 via WinSafe), a cross-platform Iced GUI (robocopy2rust-iced), an 11-subcommand CLI orchestrator,
+  robocopy2rust is a pure-Rust suite wrapping Microsoft Robocopy with a cross-platform Iced 0.14 GUI
+  (robocopy2rust-iced, tiny-skia), an 11-subcommand CLI orchestrator,
   air-gapped HTML/JSON/Markdown audit reporting, .rcj/.bat/.ps1/schtasks exports, and a JSON-RPC 2.0 stdio MCP server.
 Moniker: robocopy2rust
 Tags:
   - robocopy
   - backup
   - sync
-  - win32
   - rust
   - cli
   - gui

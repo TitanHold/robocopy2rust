@@ -7,6 +7,9 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 
 ## [Unreleased]
 
+### Removed
+- **Win32 Desktop UI Removal**: Retired `robocopy2rust-win32` and `winsafe` dependencies; consolidated desktop UI onto `robocopy2rust-iced` (`iced 0.14` with `tiny-skia` software rendering).
+
 ### Added & Changed
 - **MSRV Alignment (`1.92`)**: Aligned declared `rust-version` and current docs from `1.89` to `1.92` to match resolved `rfd 0.18.0` (`rust-version = "1.92"`).
 - **MCP Pre-Execution Schema Validation & `guap/rollback` (`robocopy2rust-mcp`)**:

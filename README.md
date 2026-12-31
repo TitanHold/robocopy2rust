@@ -1,12 +1,12 @@
-# `robocopy2rust` — Pure-Rust Native Win32 & Cross-Platform Iced GUI Wrapper, CLI & MCP Server for Microsoft Robocopy
+# `robocopy2rust` — Pure-Rust Iced 0.14 GUI Wrapper, CLI & MCP Server for Microsoft Robocopy
 
 Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentation: https://guap.ca/robocopy2rust/**](https://guap.ca/robocopy2rust/) • [**Project Wiki**](https://github.com/TitanHold/robocopy2rust/wiki)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/TitanHold/robocopy2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/TitanHold/robocopy2rust/actions/workflows/ci.yml)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.92%2B)-orange.svg)](Cargo.toml)
-[![Architecture: 7 Crates](https://img.shields.io/badge/Workspace-7%20Crates-emerald.svg)](Cargo.toml)
-[![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/robocopy2rust-win32)
+[![Architecture: 6 Crates](https://img.shields.io/badge/Workspace-6%20Crates-emerald.svg)](Cargo.toml)
+[![GUI: Iced 0.14 (tiny-skia)](https://img.shields.io/badge/GUI-Iced%200.14%20(tiny--skia)-cyan.svg)](crates/robocopy2rust-iced)
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0%20(9%20Tools)-purple.svg)](crates/robocopy2rust-mcp)
 
 > [!WARNING]
@@ -19,14 +19,13 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 - **Initial v1 Alpha Release (`2026.12.20-6f99`)**: [Robocopy2Rust v1 Alpha (2026.12.20-6f99)](https://github.com/TitanHold/robocopy2rust/releases/tag/2026.12.20-6f99) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
 
-| Native Win32 (`robocopy2rust-win32.exe`) | Cross-Platform Iced 0.14 (`robocopy2rust-iced`) |
-| :---: | :---: |
-| ![robocopy2rust Win32 GUI](docs/screenshots/robocopy2rust-win32.png) | ![robocopy2rust Iced GUI](docs/screenshots/robocopy2rust-iced.png) |
+| Cross-Platform Iced 0.14 (`robocopy2rust-iced`, `tiny-skia`) |
+| :---: |
+| ![robocopy2rust Iced GUI](docs/screenshots/robocopy2rust-iced.png) |
 <!-- GUAP-ALPHA-END -->
 
-**`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`). It provides **two specialized pure-Rust GUIs** sharing the same core engine:
-1. **`robocopy2rust-win32`** (**WinSafe `0.0.29`**) — Zero-GPU authentic native Win32 Common Controls GUI (ComCtl v6, Per-Monitor DPI v2, Vista+ COM dialogs), built for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
-2. **`robocopy2rust-iced`** (**Iced `0.14`**) — Consistent cross-platform retained-mode GUI (`tiny-skia` pure-Rust CPU renderer) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) (`robocopy2rust gui --iced`).
+**`robocopy2rust`** is a 100% pure-Rust desktop GUI wrapper, bidirectional command/job orchestrator, live telemetry runner, offline audit reporter, CLI, and **Model Context Protocol (MCP)** server for Microsoft's **Robocopy** (`robocopy.exe`):
+1. **`robocopy2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`tiny-skia` pure-Rust CPU renderer, zero GPU dependency) targeting **Windows** (`x86_64`) and **Linux** (`x86_64`) — engineered for Windows Desktops, elevated Administrator sessions, Hyper-V/VMware VMs, and **Windows Server over RDP**.
 
 Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 
@@ -34,9 +33,9 @@ Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 
 ## Comparison: `robocopy2rust` vs. Legacy Workflows
 
-| Capability | `robocopy2rust` (WinSafe + Iced) | Raw `robocopy.exe` | Legacy GUIs (RoboGUI / ChoEazyCopy) | Ad-hoc PowerShell Scripts |
+| Capability | `robocopy2rust` (Iced `tiny-skia`) | Raw `robocopy.exe` | Legacy GUIs (RoboGUI / ChoEazyCopy) | Ad-hoc PowerShell Scripts |
 | :--- | :--- | :--- | :--- | :--- |
-| **Windows Native & RDP Stability** | **Authentic Win32 (`winsafe`) — zero GPU/OpenGL crash risk over RDP/VMs** | Console only | .NET Framework / WinForms | None |
+| **Windows Native & RDP Stability** | **Pure-Rust `tiny-skia` CPU renderer — zero GPU/OpenGL crash risk over RDP/VMs** | Console only | .NET Framework / WinForms | None |
 | **Cross-Platform Parity** | **Unified Iced 0.14 UI on Windows and Linux (with `tiny-skia` CPU fallback)** | Windows only | Windows only | PowerShell only |
 | **Windows 10/11 Switches** | **Full coverage (`/IoMaxSize`, `/IoRate`, `/LFSM`, `/COMPRESS`, `/NOCLONE`, `/SPARSE`)** | Manual flag recall | Partial / dated switches | Manual string concatenation |
 | **Quoting & Trailing `\` Safety** | **Automatic path normalization + `CommandLineToArgvW` backslash doubling** | Easy to break `"C:\dir\"` | Basic quoting | Error-prone string escaping |
@@ -51,7 +50,7 @@ Zero Electron, zero WebView2, zero Node.js, and zero `.NET` runtime overhead.
 
 ```text
 robocopy2rust/
-├── Cargo.toml                         # Workspace root manifest (7 modular crates)
+├── Cargo.toml                         # Workspace root manifest (6 modular crates)
 ├── mcp.json                           # Standard MCP server client configuration
 ├── crates/
 │   ├── robocopy2rust-core/            # Job schema, Windows path quoting, CLI & .rcj parser, validator, 0-16 bitmask decoder, presets, profile store
@@ -59,19 +58,17 @@ robocopy2rust/
 │   ├── robocopy2rust-report/          # Self-contained offline HTML, JSON, and Markdown audit reports + legacy Robocopy log importer
 │   ├── robocopy2rust-mcp/             # Model Context Protocol (MCP) JSON-RPC 2.0 stdio server & standalone `robocopy2rust-mcp` binary
 │   ├── robocopy2rust-cli/             # Unified CLI (`robocopy2rust`): presets, build, parse, decode, dry-run, run, profile, report, env, mcp, gui
-│   ├── robocopy2rust-win32/           # Native zero-GPU Win32 desktop console on WinSafe 0.0.29 (`robocopy2rust-win32`)
 │   └── robocopy2rust-iced/            # Cross-platform Iced 0.14 desktop console (`robocopy2rust-iced`: Linux, Windows)
 └── .github/workflows/                 # Cross-platform CI (`fmt`, `clippy`, `test`, `release`) and GitHub Release packaging
 ```
 
 ---
 
-## Dual Desktop Consoles (`robocopy2rust-win32` & `robocopy2rust-iced`)
+## Desktop Console (`robocopy2rust-iced`)
 
-- **Default Launch**: Running `robocopy2rust` with no arguments (or `robocopy2rust gui`) launches **`robocopy2rust-win32.exe`** on Windows and **`robocopy2rust-iced`** on Linux.
-- **Cross-Platform Iced on Windows**: Run `robocopy2rust-iced.exe` directly or invoke `robocopy2rust gui --iced` to launch the matching Iced UI on Windows (uses the pure-Rust `tiny-skia` CPU renderer).
+- **Default Launch**: Running `robocopy2rust` with no arguments (or `robocopy2rust gui`) launches **`robocopy2rust-iced.exe`** on Windows and **`robocopy2rust-iced`** on Linux (using the pure-Rust `tiny-skia` CPU renderer; `--iced` is retained as a compatibility flag).
 
-Both GUIs provide full feature parity across:
+The desktop console provides:
 
 - **Designer & Diagnostics**: Job identity, 8 built-in presets (preserving active Source & Destination paths), bidirectional command-line importer, persistent `%APPDATA%\robocopy2rust\profiles.json` profiles, Windows Task Scheduler (`schtasks /Create`) generator, and real-time conflict/hazard diagnostics (`/MT` + `/IPG`, `/MT` + `/EFSRAW`, `/MT` + `/LFSM`, destination-inside-source recursion).
 - **Complete Windows 10/11 Switch Coverage**:
@@ -88,10 +85,10 @@ Both GUIs provide full feature parity across:
 ## Command-Line Interface (`robocopy2rust`)
 
 ```powershell
-# Launch the platform default Desktop GUI (WinSafe Win32 on Windows, Iced on Linux)
+# Launch the cross-platform Iced 0.14 Desktop GUI (Windows & Linux)
 robocopy2rust
 
-# Launch the cross-platform Iced GUI explicitly on Windows
+# Compatibility alias (also launches robocopy2rust-iced)
 robocopy2rust gui --iced
 
 # List all 8 built-in presets
@@ -173,13 +170,12 @@ cargo build --workspace --release
 
 Compiled binaries are emitted to `target\release\`:
 - `robocopy2rust.exe` (Unified CLI & GUI launcher)
-- `robocopy2rust-win32.exe` (Native zero-GPU Win32 Desktop Console via WinSafe)
-- `robocopy2rust-iced.exe` (Cross-platform Iced 0.14 Desktop Console)
+- `robocopy2rust-iced.exe` (Cross-platform Iced 0.14 Desktop Console, `tiny-skia`)
 - `robocopy2rust-mcp.exe` (Standalone `stdio` MCP server)
 
 ## Security Hardening & Supply Chain
 
-- **`#![forbid(unsafe_code)]` Core & Tooling**: Compiled with `#![forbid(unsafe_code)]` across `core`, `runner`, `report`, `mcp`, `cli`, and `iced` (`unsafe` isolated strictly to native Win32 windowing calls in `robocopy2rust-win32`).
+- **`#![forbid(unsafe_code)]` Across All 6 Workspace Crates**: Compiled with `#![forbid(unsafe_code)]` across `core`, `runner`, `report`, `mcp`, `cli`, and `iced`.
 - **Standards & Hardening**: See [Security & Stability Considerations](https://github.com/TitanHold/robocopy2rust/wiki/Security-and-Stability) and [`guap-kit/docs/RUST_HARDENING_STANDARDS.md`](https://github.com/TitanHold/guap-kit/blob/main/docs/RUST_HARDENING_STANDARDS.md) (`[workspace.lints]`, `nextest`/Miri verification, `cargo deny`, and UI consolidation roadmap).
 - **Air-Gapped HTML Report CSP**: Generated HTML audit reports enforce `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';` with zero external requests.
 - **MSVC Binary Mitigations & SBOM**: Windows `x86_64` MSVC release builds combine `/STACK:16777216`, Control Flow Guard (`-C control-flow-guard=on`), and CET Shadow Stack (`/CETCOMPAT`), and all release archives ship `SBOM-crates.txt` (`cargo tree --workspace --locked`).

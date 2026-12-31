@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in the Win32 GUI, Iced GUI, CLI, or MCP server
+description: Report a bug in the Iced GUI, CLI, or MCP server
 title: "[Bug]: "
 labels: ["bug"]
 assignees: ["adpaolucci"]
@@ -9,8 +9,7 @@ body:
     attributes:
       label: Component / Binary
       options:
-        - robocopy2rust-win32 (Native WinSafe Win32 GUI)
-        - robocopy2rust-iced (Cross-platform Iced GUI)
+        - robocopy2rust-iced (Cross-platform Iced 0.14 GUI)
         - robocopy2rust (CLI)
         - robocopy2rust-mcp (MCP Server)
         - robocopy2rust-core / runner / report

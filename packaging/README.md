@@ -16,7 +16,7 @@ winget validate --manifest .\packaging\winget\manifests\t\TitanHold\robocopy2rus
 wingetcreate submit .\packaging\winget\manifests\t\TitanHold\robocopy2rust\0.1.0
 ```
 
-Installed portable command aliases: `robocopy2rust`, `robocopy2rust-win32`, `robocopy2rust-iced`, `robocopy2rust-mcp`.
+Installed portable command aliases: `robocopy2rust`, `robocopy2rust-iced`, `robocopy2rust-mcp`.
 
 ## 2. Homebrew (`Linux`; macOS is currently not supported for the time being)
 
