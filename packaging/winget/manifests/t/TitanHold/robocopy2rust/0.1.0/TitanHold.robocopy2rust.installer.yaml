@@ -7,8 +7,6 @@ NestedInstallerType: portable
 NestedInstallerFiles:
   - RelativeFilePath: robocopy2rust.exe
     PortableCommandAlias: robocopy2rust
-  - RelativeFilePath: robocopy2rust-win32.exe
-    PortableCommandAlias: robocopy2rust-win32
   - RelativeFilePath: robocopy2rust-iced.exe
     PortableCommandAlias: robocopy2rust-iced
   - RelativeFilePath: robocopy2rust-mcp.exe

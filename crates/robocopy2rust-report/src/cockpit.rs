@@ -1,6 +1,6 @@
 //! `SuiteWorkbenchHost` bridge exposing `robocopy2rust` validation diagnostics,
 //! file action logs, bidirectional `CommandLineToArgvW` CLI parsing, and `/MIR`
-//! Approval Card gating to `guap-gui-win32` and `guap-gui-iced`.
+//! Approval Card gating to `guap-gui-iced`.
 
 use guap_table::{
     ApprovalCardViewModel, ApprovalStatus, CellValue, ColumnDef, ColumnType, DomainCategoryNode, DomainToolEntry,
@@ -82,7 +82,7 @@ impl SuiteWorkbenchHost for RobocopyWorkbenchHost {
     }
 
     fn display_title(&self) -> &'static str {
-        "robocopy2rust — Robocopy Dual-GUI & Audit Suite"
+        "robocopy2rust — Robocopy Iced GUI & Audit Suite"
     }
 
     fn default_posture(&self) -> UiPolicyPosture {

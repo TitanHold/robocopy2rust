@@ -79,7 +79,7 @@ fn main() -> iced::Result {
         return run_iced_cockpit(
             RobocopyWorkbenchHost::default(),
             GuapShellMode::StandaloneSuite,
-            "robocopy2rust — Robocopy Dual-GUI & Audit Suite",
+            "robocopy2rust — Robocopy Iced GUI & Audit Suite",
         );
     }
     let icon = iced::window::icon::from_rgba(APP_ICON_RGBA.to_vec(), 32, 32).ok();

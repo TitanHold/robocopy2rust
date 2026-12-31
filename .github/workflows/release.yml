@@ -128,7 +128,6 @@ jobs:
           $dir = "target/$pkgName"
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/robocopy2rust.exe" "$dir/"
-          Copy-Item "target/${{ matrix.target }}/release/robocopy2rust-win32.exe" "$dir/"
           Copy-Item "target/${{ matrix.target }}/release/robocopy2rust-iced.exe" "$dir/"
           Copy-Item "target/${{ matrix.target }}/release/robocopy2rust-mcp.exe" "$dir/"
           Copy-Item "README.md" "$dir/"
