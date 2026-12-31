@@ -447,6 +447,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "oversized log stress test exceeds Miri interpreter budget")]
     fn rejects_oversized_log_and_caps_captured_vectors() {
         let tmp = TempDir::new().unwrap();
         let huge = tmp.path().join("huge.log");
